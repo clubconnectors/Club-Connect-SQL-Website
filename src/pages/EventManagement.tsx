@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import ExcelJS from 'exceljs';
 import { ArrowLeft, Save, Calendar, MapPin, AlignLeft, Link as LinkIcon, Users, Plus, Trash2, CheckCircle, UserPlus, XCircle, Award, Upload, Download, Search, FileText } from 'lucide-react';
 import { DBPost, User, EventRSVP, CertificateNamePosition, ClubMember } from '../types/auth';
-import { getPosts, updatePost, deletePost, getClubMembers, getEventRSVPs, updateParticipantAttendance, addEventParticipant, deleteEventParticipant, updateEventBudget, getClubs, saveCertificateTemplate, updateParticipantCertificate, exportRsvpPdf, triggerBlobDownload, updateEventReport } from '../lib/dbService';
+import { getPosts, updatePost, deletePost, getClubMembers, getEventRSVPs, updateParticipantAttendance, addEventParticipant, deleteEventParticipant, updateEventBudget, getClubs, saveCertificateTemplate, updateParticipantCertificate, updateEventReport } from '../lib/dbService';
+import { attendancePdf, triggerBlobDownload } from '../lib/downloads';
 import { useAuth } from '../context/AuthContext';
 import { useNavigation } from '../context/NavigationContext';
 import ConfirmModal from '../components/ConfirmModal';
@@ -236,7 +237,7 @@ export default function EventManagement({ eventId, onBack, user: propUser }: Eve
                 registrationLink: formData.registrationlink,
                 responseSpreadsheetUrl: formData.responseSpreadsheetUrl,
                 eventWhatsappLink: formData.eventWhatsappLink,
-                eventManagerEmail: formData.eventManagerEmail || undefined,
+                eventManagerEmail: formData.eventManagerEmail,
                 registrationStart: formData.registrationStart,
                 registrationStartTime: formData.registrationStartTime,
                 registrationEnd: formData.registrationEnd,
@@ -346,11 +347,7 @@ export default function EventManagement({ eventId, onBack, user: propUser }: Eve
             return;
         }
         try {
-            const blob = await exportRsvpPdf(eventId);
-            if (!blob) {
-                setMessage({ type: 'error', text: 'Failed to generate attendance PDF' });
-                return;
-            }
+            const blob = await attendancePdf(post?.title || 'Event', eventRsvps);
             triggerBlobDownload(blob, `${post?.title?.replace(/[^a-z0-9]/gi, '_').toLowerCase() || 'event'}_attendance.pdf`);
             setMessage({ type: 'success', text: 'Attendance PDF exported successfully!' });
             setTimeout(() => setMessage(null), 3000);

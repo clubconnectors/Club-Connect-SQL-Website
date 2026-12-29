@@ -358,6 +358,47 @@ select test.is('nobody else is deleted', $$select count(*) from public.profiles$
 select test.can('secretary', 'delete their account', $$select test.delete_account('otp', 5)$$);
 select test.is('their club entries go too', $$select count(*) from public.club_members where email like 'secretary@%'$$, '0');
 
+-- ------------------------------------------------------------ importing members
+insert into public.club_members (club_id, name, email, role, board_type, term_year) values
+    (2, 'Student', 'student@walchandsangli.ac.in', 'Secretary', 'main', '2026-2027'),
+    (2, 'Titled', 'titled@walchandsangli.ac.in', 'Member', 'member', '2026-2027');
+create function test.import(who text, rows text) returns jsonb language plpgsql as $$
+declare got jsonb;
+begin
+    perform test.become(who);
+    got := public.import_members(2, rows::jsonb);
+    perform set_config('role', 'none', true);
+    return got;
+end $$;
+select test.cannot('titled', 'import members', $$select public.import_members(2, '[]')$$);
+select test.cannot('president', 'import into another club', $$select public.import_members(2, '[]')$$);
+select test.cannot('visitor', 'import members', $$select public.import_members(2, '[]')$$);
+select test.is('an import adds, updates and reports bad rows', $$select (r ->> 'added') || '/' || (r ->> 'updated') || '/' || (select string_agg(f ->> 'row', ',') from jsonb_array_elements(r -> 'failed') f)
+    from test.import('student', '[
+        {"name": "New One", "email": " New.One@walchandsangli.ac.in ", "role": "Designer", "board_type": "Executive", "joined_at": "2025-06-01"},
+        {"name": "Titled", "email": "titled@walchandsangli.ac.in", "role": "Writer"},
+        {"name": "No Role", "email": "norole@walchandsangli.ac.in"},
+        {"name": "Outsider", "email": "x@gmail.com", "role": "Member"},
+        {"name": "Bad Board", "email": "bad@walchandsangli.ac.in", "role": "Member", "board_type": "core"},
+        {"name": "New Head", "email": "head@walchandsangli.ac.in", "role": "President", "board_type": "main"},
+        {"name": "Rival", "email": "rival@walchandsangli.ac.in", "role": "Member", "board_type": "member"}]') r$$, '1/2/3,4,5,6');
+select test.is('an imported member is complete', $$select role || '/' || board_type || '/' || term_year || '/' || joined_at::date from public.club_members where email = 'new.one@walchandsangli.ac.in'$$, 'Designer/executive/2026-2027/2025-06-01');
+update public.profiles set profile_image = 'https://x/me.png' where email like 'manager2@%' or email like 'teacher@%';
+select test.can('rival', 'add someone who has an account', $$insert into public.club_members (club_id, name, email) values (2, 'Typed Name', 'teacher@walchandsangli.ac.in')$$);
+select test.is('they appear with their profile name and photo', $$select name || '/' || profile_image from public.club_members where email like 'teacher@%'$$, 'Teacher/https://x/me.png');
+select test.is('a plain member row does not demote the president', $$select role || '/' || board_type from public.club_members where club_id = 2 and email like 'rival@%'$$, 'President/main');
+select test.is('a president may import officers', $$select test.import('rival', '[{"name": "T", "email": "treasurer2@walchandsangli.ac.in", "role": "Treasurer", "board_type": "main"}]') ->> 'added'$$, '1');
+
+-- ------------------------------------------------------------ messages to all presidents
+select test.can('student', 'message all presidents', $$insert into public.club_messages (title, body) values ('To presidents', 'Hi')$$);
+select test.is('the sender and their role are recorded', $$select sender_name || '/' || sender_role from public.club_messages where club_id is null$$, 'Student/Secretary');
+select test.sees('student', 'the message they sent', $$select count(*) from public.club_messages where club_id is null$$, '1');
+select test.sees('rival', 'messages to all presidents', $$select count(*) from public.club_messages where club_id is null$$, '1');
+select test.sees('admin', 'messages to all presidents', $$select count(*) from public.club_messages where club_id is null$$, '1');
+select test.sees('titled', 'no messages to all presidents', $$select count(*) from public.club_messages where club_id is null$$, '0');
+select test.cannot('past', 'message all presidents', $$insert into public.club_messages (title, body) values ('x', 'x')$$);
+select test.cannot('visitor', 'read messages', $$select * from public.club_messages$$);
+
 -- ------------------------------------------------------------ safety net
 select test.is('every table has row rules switched on', $$select count(*) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity$$, '0');
 select test.is('server functions can use every table', $$select count(*) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not has_table_privilege('service_role', oid, 'select, insert, update, delete')$$, '0');

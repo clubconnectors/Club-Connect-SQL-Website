@@ -47,7 +47,7 @@ export interface ClubMembership {
   clubSlug?: string;
   role: string;
   boardType?: 'main' | 'executive' | 'member';
-  officerRole?: 'secretary' | 'president' | 'treasurer' | null;
+  officerRole?: 'secretary' | 'president' | 'treasurer' | 'advisor' | null;
   permissionRole?: PermissionRole;
   isCurrent?: boolean;
   joinedAt: Date;
@@ -208,6 +208,7 @@ export interface DBPost {
   budgetVerifiedBy?: string;
   budgetVerifiedAt?: Date;
   reportUrl?: string;
+  reportFilename?: string;
   reportSubmittedByName?: string;
   reportSubmittedAt?: Date;
   certificateTemplate?: {

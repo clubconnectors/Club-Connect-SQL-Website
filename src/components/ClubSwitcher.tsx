@@ -24,7 +24,7 @@ export default function ClubSwitcher({ className }: ClubSwitcherProps) {
 
             setIsLoading(true);
             try {
-                const data = await getUserMemberships(user.email);
+                const data = await getUserMemberships();
                 // Filter to only officer roles (Secretary, President, Treasurer, Advisor)
                 // Also include memberships where officerRole is set (assigned by admin via Club's email fields)
                 const officerRoles = ['secretary', 'president', 'treasurer', 'advisor'];
@@ -37,6 +37,7 @@ export default function ClubSwitcher({ className }: ClubSwitcherProps) {
                     officerMemberships.unshift({
                         clubId: 'admin-dashboard',
                         clubName: 'Admin Dashboard',
+                        joinedAt: new Date(),
                         role: 'Super Admin',
                         clubImage: '/wce-logo.png', // Or some admin icon
                     });

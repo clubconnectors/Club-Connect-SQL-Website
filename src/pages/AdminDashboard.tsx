@@ -18,7 +18,6 @@ import {
   createClubAdvisor,
   getTeachers, // NEW
   removeClubOfficer,
-  getClubMembers,
   getAllClubOfficers,
   removeClubMember,
 
@@ -439,8 +438,7 @@ export default function AdminDashboard() {
     const result = await createClubSecretary(
       newSecretary.email,
       newSecretary.name,
-      selectedClub.id!,
-      selectedClub.name
+      selectedClub.id!
     );
 
     if (result.success) {
@@ -469,8 +467,7 @@ export default function AdminDashboard() {
     const result = await createClubPresident(
       newRoleUser.email,
       newRoleUser.name,
-      selectedClub.id!,
-      selectedClub.name
+      selectedClub.id!
     );
 
     if (result.success) {
@@ -498,8 +495,7 @@ export default function AdminDashboard() {
     const result = await createClubTreasurer(
       newRoleUser.email,
       newRoleUser.name,
-      selectedClub.id!,
-      selectedClub.name
+      selectedClub.id!
     );
 
     if (result.success) {
@@ -549,10 +545,7 @@ export default function AdminDashboard() {
       return;
     }
 
-    const notificationId = await createNotification({
-      ...newNotification,
-      read: false,
-    });
+    const notificationId = await createNotification(newNotification);
 
     if (notificationId) {
       setFormMessage({ type: 'success', text: 'Notification sent!' });
@@ -609,8 +602,7 @@ export default function AdminDashboard() {
     const result = await createClubAdvisor(
       newRoleUser.email,
       newRoleUser.name,
-      selectedClub.id!,
-      selectedClub.name
+      selectedClub.id!
     );
 
     if (result.success) {
@@ -648,9 +640,19 @@ export default function AdminDashboard() {
     const result = await createClubAdvisor(
       newRoleUser.email,
       newRoleUser.name,
-      selectedClub.id!,
-      selectedClub.name
+      selectedClub.id!
     );
+
+    // The old advisor becomes an ordinary member, so they lose access to the advisor pages
+    const oldEmail = selectedClub.advisorEmail;
+    if (result.success && oldEmail && oldEmail !== newRoleUser.email.trim().toLowerCase()) {
+      const removed = await removeClubOfficer(selectedClub.id!, 'advisor', oldEmail);
+      if (!removed.success) {
+        setFormMessage({ type: 'error', text: `The new advisor was added, but ${oldEmail} is still an advisor too. Remove them from the club card.` });
+        loadData();
+        return;
+      }
+    }
 
     if (result.success) {
       setFormMessage({ type: 'success', text: `Advisor updated for ${selectedClub.name}!` });
@@ -713,7 +715,7 @@ export default function AdminDashboard() {
     try {
       const result = await assignTeacherRole(newTeacher.email, newTeacher.name);
       if (result.success) {
-        setFormMessage({ type: 'success', text: result.isNewUser ? 'Teacher invitation sent successfully!' : 'User role updated to teacher!' });
+        setFormMessage({ type: 'success', text: result.isNewUser ? 'Teacher added. They get the role when they sign up with this email.' : 'User role updated to teacher!' });
         setNewTeacher({ email: '', name: '' });
         setTimeout(() => {
           setShowAddTeacherModal(false);
@@ -1415,7 +1417,7 @@ export default function AdminDashboard() {
 
                     <div className="bg-emerald-50 dark:bg-emerald-900/10 border border-emerald-100 dark:border-emerald-500/20 rounded-xl p-4">
                       <p className="text-sm text-emerald-800 dark:text-emerald-200 font-medium">
-                        <strong>Note:</strong> Teachers can monitor event reports from clubs they manage. When you add a teacher by email, they will receive an invitation to create their account.
+                        <strong>Note:</strong> Teachers can monitor event reports from clubs they manage. If a teacher has no account yet, they get the role when they sign up with that email.
                       </p>
                     </div>
 
@@ -2143,7 +2145,7 @@ export default function AdminDashboard() {
 
                   <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
                     <p className="text-xs text-blue-800 dark:text-blue-200">
-                      If the user exists, their role will be updated to teacher. If not, they'll receive an invitation to create an account.
+                      If the user exists, their role will be updated to teacher. If not, they become a teacher when they sign up with this email.
                     </p>
                   </div>
 

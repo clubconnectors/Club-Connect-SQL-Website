@@ -1,935 +1,1042 @@
-import api from './api';
+import { supabase } from './supabase';
+import { loadAccount } from './account';
 import {
-    DBClub,
-    DBPost,
-    DBNotification,
-    DBUser,
-    User, // NEW
+    Attachment,
+    CertificateNamePosition,
     ClubMember,
-    EventRSVP,
+    ClubMembership,
     ClubMessage,
+    DBClub,
+    DBNotification,
+    DBPost,
     DBTask,
+    DBUser,
+    EventRSVP,
+    User,
 } from '../types/auth';
 
-// Helper to map _id and id interchangeably for backward/forward compatibility
-const mapId = (item: any) => {
-    if (!item) return null;
-    const resolvedId = item._id ?? item.id;
-    return { ...item, id: resolvedId, _id: resolvedId };
+// Everything the pages load from or save to Supabase. The database's access rules decide who may
+// do what, so these functions only translate between the pages' field names and the tables'.
+// Ids are numbers in the database and strings in the pages. Dates stay ISO strings, as the pages expect.
+
+type Result = { success: boolean; error?: string };
+
+const COLLEGE_EMAIL = /^[^@\s]+@walchandsangli\.ac\.in$/i;
+const NOT_ALLOWED = 'You do not have permission to do this.';
+const POSTS_LOADED = 200;
+const NOTIFICATIONS_LOADED = 50;
+
+/** The answer of a Supabase call, or an exception with a message a person can read. */
+const run = async <T>(query: PromiseLike<{ data: T; error: any }>): Promise<NonNullable<T>> => {
+    const { data, error } = await query;
+    if (!error) return data as NonNullable<T>;
+    const refused = error.code === '42501' && /row-level security|permission denied/.test(error.message);
+    throw Object.assign(new Error(refused ? NOT_ALLOWED : error.message), { code: error.code });
 };
 
-// ==================== MESSAGING ====================
+/** For updates and deletes: rows the access rules hide are skipped without an error, so check something changed. */
+const runOnRows = async (query: PromiseLike<{ data: any[] | null; error: any }>): Promise<void> => {
+    const rows = await run(query);
+    if (rows.length === 0) throw new Error(NOT_ALLOWED);
+};
 
-
-// ==================== MESSAGING ====================
-
-export const createClubMessage = async (
-    clubId: string,
-    messageData: Omit<ClubMessage, 'id' | 'createdAt'>
-): Promise<boolean> => {
+/** Runs a page action. On failure it logs and returns the message instead of throwing. */
+const attempt = async (what: string, action: () => Promise<unknown>, duplicate?: string): Promise<Result> => {
     try {
-        await api.post(`/clubs/${clubId}/messages`, messageData);
-        return true;
-    } catch (error) {
-        console.error('Error creating club message:', error);
-        return false;
+        await action();
+        return { success: true };
+    } catch (error: any) {
+        console.error(`Failed to ${what}:`, error);
+        return { success: false, error: (error.code === '23505' && duplicate) || error.message || `Failed to ${what}` };
     }
 };
 
-export const getClubMessages = async (clubId: string): Promise<ClubMessage[]> => {
+/** Loads something for a page. On failure it logs and returns the fallback. */
+const load = async <T>(what: string, fallback: T, action: () => Promise<T>): Promise<T> => {
     try {
-        const response = await api.get(`/clubs/${clubId}/messages`);
-        return response.data.map(mapId);
+        return await action();
     } catch (error) {
-        console.error('Error fetching club messages:', error);
-        return [];
+        console.error(`Failed to load ${what}:`, error);
+        return fallback;
     }
 };
 
-// ...
+const sessionUser = async () => (await supabase.auth.getSession()).data.session?.user ?? null;
 
-export const getTotalStudentCount = async (): Promise<number> => {
-    try {
-        // We'll add this endpoint to users routes
-        const response = await api.get('/users/stats/count');
-        return response.data.count;
-    } catch (error) {
-        console.error('Error fetching student count:', error);
-        return 1250; // Fallback
-    }
+const requireUserId = async (): Promise<string> => {
+    const user = await sessionUser();
+    if (!user) throw new Error('Please log in first.');
+    return user.id;
 };
+
+const str = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : String(value));
+
+/** Renames the given fields and leaves out the ones that are undefined. */
+const toRow = (data: any, columns: Record<string, string>): Record<string, any> =>
+    Object.fromEntries(
+        Object.entries(columns)
+            .filter(([field]) => data[field] !== undefined)
+            .map(([field, column]) => [column, data[field]])
+    );
 
 // ==================== CLUBS ====================
 
-export const getClubs = async (): Promise<DBClub[]> => {
-    try {
-        const response = await api.get('/clubs');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching clubs:', error);
-        return [];
-    }
+type OfficerKind = 'president' | 'secretary' | 'treasurer' | 'advisor';
+
+const CLUB_COLUMNS = {
+    name: 'name',
+    description: 'description',
+    fullForm: 'full_form',
+    whatsappUrl: 'whatsapp_url',
+    instagramUrl: 'instagram_url',
+    linkedinUrl: 'linkedin_url',
+    websiteUrl: 'website_url',
+    image: 'image',
+    category: 'category',
+    departments: 'departments',
 };
 
-export const createClub = async (clubData: Omit<DBClub, 'id' | 'createdAt' | 'updatedAt'>): Promise<string | null> => {
-    try {
-        const response = await api.post('/clubs', clubData);
-        return response.data._id;
-    } catch (error) {
-        console.error('Error creating club:', error);
-        return null;
-    }
+const officerKind = (row: any): string => row.permission_role || (row.role || '').toLowerCase();
+
+/** Current officers, newest first. Emails are only for signed-in people, so visitors get none. */
+const loadOfficers = async (clubId?: string): Promise<any[]> => {
+    if (!(await sessionUser())) return [];
+    let query = supabase
+        .from('club_members')
+        .select('*')
+        .eq('is_current', true)
+        .or('role.ilike.president,role.ilike.secretary,role.ilike.treasurer,role.ilike.advisor,permission_role.not.is.null')
+        .order('joined_at', { ascending: false })
+        .order('id', { ascending: false });
+    if (clubId) query = query.eq('club_id', clubId);
+    return run(query);
 };
 
-export const updateClub = async (clubId: string, clubData: Partial<DBClub>): Promise<boolean> => {
-    try {
-        await api.put(`/clubs/${clubId}`, clubData);
-        return true;
-    } catch (error) {
-        console.error('Error updating club:', error);
-        return false;
-    }
+const toClub = (row: any, officers: any[]): DBClub => {
+    const officer = (kind: OfficerKind) => officers.find((o) => o.club_id === row.id && officerKind(o) === kind);
+    const [president, secretary, treasurer, advisor] = (['president', 'secretary', 'treasurer', 'advisor'] as const).map(officer);
+    return {
+        id: String(row.id),
+        name: row.name,
+        slug: row.slug || '',
+        description: row.description,
+        category: row.category,
+        members: row.member_count,
+        image: row.image,
+        fullForm: row.full_form,
+        departments: row.departments,
+        whatsappUrl: row.whatsapp_url,
+        instagramUrl: row.instagram_url,
+        linkedinUrl: row.linkedin_url,
+        websiteUrl: row.website_url,
+        currentTerm: row.current_term,
+        presidentId: str(president?.user_id),
+        presidentEmail: president?.email,
+        secretaryId: str(secretary?.user_id),
+        secretaryEmail: secretary?.email,
+        treasurerId: str(treasurer?.user_id),
+        treasurerEmail: treasurer?.email,
+        advisorId: str(advisor?.user_id),
+        advisorEmail: advisor?.email,
+        advisorName: advisor?.name,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
 };
 
-export const deleteClub = async (clubId: string): Promise<boolean> => {
-    try {
-        await api.delete(`/clubs/${clubId}`);
-        return true;
-    } catch (error) {
-        console.error('Error deleting club:', error);
-        return false;
-    }
-};
+export const getClubs = (): Promise<DBClub[]> =>
+    load('clubs', [], async () => {
+        const [clubs, officers] = await Promise.all([
+            run(supabase.from('clubs').select('*').order('name')),
+            loadOfficers(),
+        ]);
+        return clubs.map((club) => toClub(club, officers));
+    });
 
-// Update club profile image URL (no file upload - just saves a URL)
-export const updateClubImage = async (
-    clubId: string,
-    imageUrl: string
-): Promise<{ success: boolean; error?: string }> => {
-    try {
-        const updateSuccess = await updateClub(clubId, { image: imageUrl });
-        if (!updateSuccess) {
-            return { success: false, error: 'Failed to update club image' };
-        }
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error updating club image:', error);
-        return { success: false, error: error.message || 'Failed to update image' };
-    }
-};
+export const getClub = (clubId: string): Promise<DBClub | null> =>
+    load('club', null, async () => {
+        const [club, officers] = await Promise.all([
+            run(supabase.from('clubs').select('*').eq('id', clubId).maybeSingle()),
+            loadOfficers(clubId),
+        ]);
+        return club ? toClub(club, officers) : null;
+    });
 
-// ==================== CLUB SECRETARIES ====================
+export const createClub = (clubData: Omit<DBClub, 'id' | 'createdAt' | 'updatedAt'>): Promise<string | null> =>
+    load('the new club', null, async () => {
+        const slug = clubData.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        const row = { ...toRow(clubData, CLUB_COLUMNS), slug: slug || null };
+        return String((await run(supabase.from('clubs').insert(row).select('id').single())).id);
+    });
 
-// Helper function to assign an officer role to a club
-// Handles both new users and existing users (for multi-club support)
-const assignOfficerRole = async (
-    email: string,
-    name: string,
-    clubId: string,
-    _clubName: string,
-    role: 'club-secretary' | 'president' | 'treasurer' | 'advisor',
-    roleLabel: string,
-    clubUpdateField: 'secretary' | 'president' | 'treasurer' | 'advisor'
-): Promise<{ success: boolean; error?: string; userId?: string }> => {
-    try {
-        let userId: string;
+export const updateClub = async (clubId: string, clubData: Partial<DBClub>): Promise<boolean> =>
+    (await attempt('update club', () =>
+        runOnRows(supabase.from('clubs').update(toRow(clubData, CLUB_COLUMNS)).eq('id', clubId).select('id'))
+    )).success;
 
-        // First, try to send invitation or check existing user
-        try {
-            // We'll use a new endpoint or modified signup for officer assignment without password
-            const response = await api.post('/auth/assign-officer', {
-                email,
-                name,
-                role,
-                clubId,
-            });
-            userId = response.data.userId;
-        } catch (signupError: any) {
-            // If user already exists, that's fine - we'll just add them as an officer
-            if (signupError.response?.data?.message === 'User already exists') {
-                userId = 'existing-user';
-            } else {
-                throw signupError;
-            }
-        }
+export const updateClubImage = async (clubId: string, imageUrl: string): Promise<Result> =>
+    (await updateClub(clubId, { image: imageUrl })) ? { success: true } : { success: false, error: 'Failed to update club image' };
 
-        // Update the club with officer info
-        const clubUpdates: any = {};
-        // If userId is present (existing user), use it. If null (invited), set ID to null but keep Email.
-        const finalUserId = (userId && userId !== 'existing-user') ? userId : null;
+export const deleteClub = async (clubId: string): Promise<boolean> =>
+    (await attempt('delete club', () => runOnRows(supabase.from('clubs').delete().eq('id', clubId).select('id')))).success;
 
-        if (clubUpdateField === 'secretary') {
-            clubUpdates.secretaryId = finalUserId;
-            clubUpdates.secretaryEmail = email;
-        } else if (clubUpdateField === 'president') {
-            clubUpdates.presidentId = finalUserId;
-            clubUpdates.presidentEmail = email;
-        } else if (clubUpdateField === 'treasurer') {
-            clubUpdates.treasurerId = finalUserId;
-            clubUpdates.treasurerEmail = email;
-        } else if (clubUpdateField === 'advisor') {
-            clubUpdates.advisorId = finalUserId;
-            clubUpdates.advisorEmail = email;
-            clubUpdates.advisorName = name;
-        }
-        await updateClub(clubId, clubUpdates);
+export const toggleClubLike = async (userId: string, clubId: string, isLiked: boolean): Promise<boolean> =>
+    (await attempt('change like', () =>
+        isLiked
+            ? run(supabase.from('user_liked_clubs').delete().match({ user_id: userId, club_id: clubId }))
+            : run(supabase.from('user_liked_clubs').upsert({ user_id: userId, club_id: clubId }, { ignoreDuplicates: true }))
+    )).success;
 
-        // Add ClubMember entry for multi-club support
-        try {
-            // First, check if a ClubMember entry already exists for this email+club
-            const response = await api.get(`/clubs/${clubId}/members`);
-            const existingMember = response.data.find((m: any) => m.email === email);
+// ==================== CLUB OFFICERS ====================
 
-            if (existingMember) {
-                // Update existing member with new name and role
-                await api.put(`/clubs/${clubId}/members/${existingMember._id}`, {
-                    name,
-                    role: roleLabel,
-                    boardType: 'main',
-                });
-                console.log('Updated existing ClubMember entry');
-            } else {
-                // Create new member
-                await addClubMember(clubId, {
-                    name,
-                    email,
-                    role: roleLabel,
-                    boardType: 'main',
-                    joinedAt: new Date(),
-                    suppressEmail: true,
-                });
-                console.log('Created new ClubMember entry');
-            }
-        } catch (memberError: any) {
-            console.error('Error managing ClubMember entry:', memberError.message);
-        }
-
-        return { success: true, userId: finalUserId || undefined };
-    } catch (error: any) {
-        console.error(`Error assigning ${roleLabel}:`, error);
-        return { success: false, error: error.response?.data?.message || `Failed to assign ${roleLabel}` };
-    }
-};
-
-export const createClubSecretary = async (
-    email: string,
-    name: string,
-    clubId: string,
-    clubName: string
-): Promise<{ success: boolean; error?: string; userId?: string }> => {
-    return assignOfficerRole(email, name, clubId, clubName, 'club-secretary', 'Secretary', 'secretary');
-};
-
-export const createClubPresident = async (
-    email: string,
-    name: string,
-    clubId: string,
-    clubName: string
-): Promise<{ success: boolean; error?: string; userId?: string }> => {
-    return assignOfficerRole(email, name, clubId, clubName, 'president', 'President', 'president');
-};
-
-export const createClubTreasurer = async (
-    email: string,
-    name: string,
-    clubId: string,
-    clubName: string
-): Promise<{ success: boolean; error?: string; userId?: string }> => {
-    return assignOfficerRole(email, name, clubId, clubName, 'treasurer', 'Treasurer', 'treasurer');
-};
-
-export const createClubAdvisor = async (
-    email: string,
-    name: string,
-    clubId: string,
-    clubName: string
-): Promise<{ success: boolean; error?: string; userId?: string }> => {
-    return assignOfficerRole(email, name, clubId, clubName, 'advisor', 'Advisor', 'advisor');
-};
-
-export const removeClubOfficer = async (
-    clubId: string,
-    role: 'secretary' | 'president' | 'treasurer' | 'advisor'
-): Promise<{ success: boolean; error?: string }> => {
-    try {
-        const updates: any = {};
-
-        if (role === 'secretary') {
-            updates.secretaryId = null; // Mongoose allows null to clear
-            updates.secretaryEmail = null;
-        } else if (role === 'president') {
-            updates.presidentId = null;
-            updates.presidentEmail = null;
-        } else if (role === 'treasurer') {
-            updates.treasurerId = null;
-            updates.treasurerEmail = null;
-        } else if (role === 'advisor') {
-            updates.advisorId = null;
-            updates.advisorEmail = null;
-            updates.advisorName = null;
-        }
-
-        await updateClub(clubId, updates);
-
-        return { success: true };
-    } catch (error: any) {
-        console.error(`Error removing club ${role}:`, error);
-        return { success: false, error: error.message || `Failed to remove ${role}` };
-    }
-};
-
-// Update user profile
-export const updateUserProfile = async (
-    userId: string,
-    profileData: { name?: string; bio?: string; clubId?: string; clubName?: string }
-): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.put(`/users/${userId}`, profileData);
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error updating user profile:', error);
-        return { success: false, error: error.message || 'Failed to update profile' };
-    }
-};
-
-// Get user profile data
-export const getUserProfile = async (userId: string): Promise<DBUser | null> => {
-    try {
-        const response = await api.get(`/users/${userId}`);
-        return mapId(response.data);
-    } catch (error) {
-        console.error('Error fetching user profile:', error);
-        return null;
-    }
-};
-
-// Toggle club like
-export const toggleClubLike = async (userId: string, clubId: string, isLiked: boolean): Promise<boolean> => {
-    try {
-        if (isLiked) {
-            // If currently liked, we want to unlike (delete)
-            await api.delete(`/users/${userId}/like/${clubId}`);
+/** Gives someone an officer position, adding them to the club first if needed. */
+const assignOfficer = (email: string, name: string, clubId: string, title: string): Promise<Result> =>
+    attempt(`assign ${title}`, async () => {
+        const address = email.trim().toLowerCase();
+        if (!COLLEGE_EMAIL.test(address)) throw new Error('Only @walchandsangli.ac.in email addresses are allowed');
+        const position = { role: title, board_type: 'main', permission_role: null };
+        const current = await run(
+            supabase.from('club_members').select('id').match({ club_id: clubId, email: address, is_current: true })
+        );
+        if (current.length > 0) {
+            await runOnRows(supabase.from('club_members').update(position).eq('id', current[0].id).select('id'));
         } else {
-            // If not liked, we want to like (post)
-            await api.post(`/users/${userId}/like/${clubId}`);
+            await run(supabase.from('club_members').insert({ ...position, club_id: clubId, email: address, name: name.trim() }));
         }
-        return true;
-    } catch (error) {
-        console.error('Error toggling club like:', error);
-        return false;
-    }
+    }, 'This person already has an entry for this year.');
+
+export const createClubSecretary = (email: string, name: string, clubId: string) =>
+    assignOfficer(email, name, clubId, 'Secretary');
+export const createClubPresident = (email: string, name: string, clubId: string) =>
+    assignOfficer(email, name, clubId, 'President');
+export const createClubTreasurer = (email: string, name: string, clubId: string) =>
+    assignOfficer(email, name, clubId, 'Treasurer');
+export const createClubAdvisor = (email: string, name: string, clubId: string) =>
+    assignOfficer(email, name, clubId, 'Advisor');
+
+/** Takes the position away from the officer shown on the club, or from the given email. They stay an ordinary member. */
+export const removeClubOfficer = (clubId: string, role: OfficerKind, email?: string): Promise<Result> =>
+    attempt(`remove ${role}`, async () => {
+        const officer = (await loadOfficers(clubId)).find(
+            (o) => officerKind(o) === role && (!email || o.email === email.toLowerCase())
+        );
+        if (!officer) throw new Error(`This club has no ${role}.`);
+        await runOnRows(
+            supabase
+                .from('club_members')
+                .update({ role: 'Member', board_type: 'member', permission_role: null })
+                .eq('id', officer.id)
+                .select('id')
+        );
+    });
+
+export const getAllClubOfficers = (): Promise<Record<string, ClubMember[]>> =>
+    load('club officers', {}, async () => {
+        const byClub: Record<string, ClubMember[]> = {};
+        for (const officer of await loadOfficers()) (byClub[officer.club_id] ??= []).push(toMember(officer));
+        return byClub;
+    });
+
+// ==================== CLUB MEMBERS ====================
+
+const MEMBER_COLUMNS = {
+    name: 'name',
+    email: 'email',
+    role: 'role',
+    boardType: 'board_type',
+    academicYear: 'academic_year',
+    joinedAt: 'joined_at',
+    permissionRole: 'permission_role',
 };
+const VISITOR_MEMBER_COLUMNS = 'id, club_id, name, role, board_type, academic_year, profile_image, joined_at, term_year, is_current';
+
+const toMember = (row: any): ClubMember => ({
+    id: String(row.id),
+    userId: str(row.user_id),
+    name: row.name,
+    email: row.email || '',
+    role: row.role,
+    boardType: row.board_type,
+    academicYear: row.academic_year,
+    profileImage: row.profile_image,
+    joinedAt: row.joined_at,
+    termYear: row.term_year,
+    isCurrent: row.is_current,
+    permissionRole: row.permission_role ?? null,
+});
+
+/** This year's members, or everyone listed for the given year. */
+export const getClubMembers = (clubId: string, termYear?: string): Promise<ClubMember[]> =>
+    load('club members', [], async () => {
+        const columns = (await sessionUser()) ? '*' : VISITOR_MEMBER_COLUMNS;
+        const query = supabase.from('club_members').select(columns).eq('club_id', clubId).order('name');
+        const rows: any[] = await run(termYear ? query.eq('term_year', termYear) : query.eq('is_current', true));
+        return rows.map(toMember);
+    });
+
+export const addClubMember = async (
+    clubId: string,
+    memberData: Omit<ClubMember, 'id'>
+): Promise<Result & { memberId?: string }> => {
+    let memberId: string | undefined;
+    const result = await attempt('add member', async () => {
+        const row = { ...toRow(memberData, MEMBER_COLUMNS), club_id: clubId };
+        memberId = String((await run(supabase.from('club_members').insert(row).select('id').single())).id);
+    }, 'This person is already in the club.');
+    return { ...result, memberId };
+};
+
+export const updateClubMember = async (_clubId: string, memberId: string, updates: Partial<ClubMember>): Promise<boolean> =>
+    (await attempt('update member', () =>
+        runOnRows(supabase.from('club_members').update(toRow(updates, MEMBER_COLUMNS)).eq('id', memberId).select('id'))
+    )).success;
+
+export const removeClubMember = async (_clubId: string, memberId: string): Promise<boolean> =>
+    (await attempt('remove member', () => run(supabase.rpc('remove_club_member', { p_member_id: memberId })))).success;
+
+export interface ImportRow {
+    name: string;
+    email: string;
+    role: string;
+    boardType?: string;
+    academicYear?: string;
+    joinedAt?: string;
+}
+
+export interface ImportSummary {
+    added: number;
+    updated: number;
+    failed: { row: number; email: string | null; error: string }[];
+}
+
+export const importClubMembers = (clubId: string, rows: ImportRow[]): Promise<ImportSummary> =>
+    run(
+        supabase.rpc('import_members', {
+            p_club_id: clubId,
+            p_rows: rows.map((row) => toRow(row, MEMBER_COLUMNS)),
+        })
+    );
+
+/** Years the club has members for, oldest first. */
+export const getClubTerms = (clubId: string): Promise<string[]> =>
+    load('club years', [], async () => {
+        const [club, members] = await Promise.all([
+            run(supabase.from('clubs').select('current_term').eq('id', clubId).single()),
+            run(supabase.from('club_members').select('term_year').eq('club_id', clubId).eq('is_current', false)),
+        ]);
+        return [...new Set([club.current_term, ...members.map((m) => m.term_year)])].sort();
+    });
+
+export const handoverClubToNewYear = (
+    clubId: string,
+    body: {
+        newTermYear: string;
+        newPresidentEmail: string;
+        newSecretaryEmail?: string;
+        newTreasurerEmail?: string;
+        newPresidentRoleTitle?: string;
+    }
+): Promise<Result> =>
+    attempt('hand over the club', () =>
+        run(
+            supabase.rpc('handover_club', {
+                p_club_id: clubId,
+                p_new_term: body.newTermYear,
+                p_president_email: body.newPresidentEmail,
+                p_secretary_email: body.newSecretaryEmail || null,
+                p_treasurer_email: body.newTreasurerEmail || null,
+                p_president_title: body.newPresidentRoleTitle || 'President',
+            })
+        )
+    );
+
+/** Moves members, including ones from past years, to a board of the current year. */
+export const promoteClubMembers = async (
+    clubId: string,
+    body: { memberIds: string[]; targetBoardType: ClubMember['boardType']; targetTermYear?: string }
+): Promise<Result & { promotedCount?: number }> => {
+    let promotedCount: number | undefined;
+    const result = await attempt('promote members', async () => {
+        const { current_term } = await run(supabase.from('clubs').select('current_term').eq('id', clubId).single());
+        if (body.targetTermYear && body.targetTermYear !== current_term) {
+            throw new Error(`Members can only be promoted within ${current_term}. Use Handover to start a new year.`);
+        }
+        const members = await run(
+            supabase.from('club_members').select('email, name, role, academic_year').eq('club_id', clubId).in('id', body.memberIds)
+        );
+        promotedCount = await run(
+            supabase.rpc('promote_members', {
+                p_club_id: clubId,
+                p_members: members.map((m) => ({ ...m, board_type: body.targetBoardType })),
+            })
+        );
+    });
+    return { ...result, promotedCount };
+};
+
+/** The signed-in person's own current clubs. */
+export const getUserMemberships = (): Promise<ClubMembership[]> =>
+    load('your clubs', [], async () => (await loadAccount())?.memberships ?? []);
+
+/** Every club someone is or was in. Only for signed-in people. */
+export const getMemberProfileMemberships = (email: string): Promise<any[]> =>
+    load('member clubs', [], async () => {
+        const rows = await run(
+            supabase
+                .from('club_members')
+                .select('*, clubs(name, image, slug)')
+                .eq('email', email.toLowerCase())
+                .order('joined_at', { ascending: false })
+        );
+        return rows.map((row) => ({
+            ...toMember(row),
+            clubId: String(row.club_id),
+            clubName: row.clubs.name,
+            clubImage: row.clubs.image,
+            clubSlug: row.clubs.slug || '',
+        }));
+    });
+
+// ==================== PROFILE ====================
+
+const toProfile = (row: any) => ({
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    bio: row.bio,
+    profileImage: row.profile_image,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+});
+
+export const getUserProfile = (userId: string): Promise<DBUser | null> =>
+    load('profile', null, async () => {
+        const row = await run(supabase.from('profiles').select('*').eq('id', userId).maybeSingle());
+        return row ? (toProfile(row) as unknown as DBUser) : null;
+    });
+
+export const updateUserProfile = (
+    userId: string,
+    profileData: { name?: string; bio?: string; profileImage?: string }
+): Promise<Result> =>
+    attempt('update profile', () =>
+        runOnRows(
+            supabase
+                .from('profiles')
+                .update(toRow(profileData, { name: 'name', bio: 'bio', profileImage: 'profile_image' }))
+                .eq('id', userId)
+                .select('id')
+        )
+    );
+
+// ==================== MESSAGES ====================
+
+/** Pass this instead of a club id to reach the presidents of all clubs. */
+export const ALL_PRESIDENTS = 'GLOBAL_PRESIDENTS';
+
+export const createClubMessage = async (clubId: string, message: { title: string; body: string }): Promise<boolean> =>
+    (await attempt('send message', () =>
+        run(
+            supabase.from('club_messages').insert({
+                club_id: clubId === ALL_PRESIDENTS ? null : clubId,
+                title: message.title,
+                body: message.body,
+            })
+        )
+    )).success;
+
+/** Newest first. */
+export const getClubMessages = (clubId: string): Promise<ClubMessage[]> =>
+    load('messages', [], async () => {
+        const query = supabase
+            .from('club_messages')
+            .select('*, clubs(name)')
+            .order('created_at', { ascending: false })
+            .limit(50);
+        const rows: any[] = await run(clubId === ALL_PRESIDENTS ? query.is('club_id', null) : query.eq('club_id', clubId));
+        return rows.map((row) => ({
+            id: String(row.id),
+            clubId,
+            clubName: row.clubs?.name ?? 'All presidents',
+            senderId: row.sender_id || '',
+            senderName: row.sender_name,
+            senderRole: row.sender_role,
+            title: row.title,
+            body: row.body,
+            createdAt: row.created_at,
+        }));
+    });
 
 // ==================== POSTS ====================
 
-export const getPosts = async (): Promise<DBPost[]> => {
-    try {
-        const response = await api.get('/posts');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching posts:', error);
-        return [];
+const POST_COLUMNS = {
+    type: 'type',
+    status: 'status',
+    visibility: 'visibility',
+    title: 'title',
+    content: 'content',
+    image: 'image',
+    coverImage: 'cover_image',
+    date: 'event_date',
+    time: 'time',
+    timeFrom: 'time_from',
+    timeTo: 'time_to',
+    location: 'location',
+    locationType: 'location_type',
+    locationUrl: 'location_url',
+    registrationStart: 'registration_start',
+    registrationStartTime: 'registration_start_time',
+    registrationEnd: 'registration_end',
+    registrationEndTime: 'registration_end_time',
+    registrationLink: 'registration_link',
+    eventWhatsappLink: 'event_whatsapp_link',
+    totalSessions: 'total_sessions',
+    relatedEventId: 'related_event_id',
+    relatedEventTitle: 'related_event_title',
+};
+const EMPTY_MEANS_NONE = ['event_date', 'registration_start', 'registration_end', 'related_event_id'];
+
+const toPostRow = (post: Partial<DBPost>) => {
+    const row = toRow(post, POST_COLUMNS);
+    for (const column of EMPTY_MEANS_NONE) if (row[column] === '') row[column] = null;
+    return row;
+};
+
+const toAttachment = (row: any): Attachment => ({
+    url: row.url,
+    publicId: row.public_id || '',
+    type: row.type,
+    label: row.label ?? undefined,
+});
+
+const toPost = (row: any): DBPost => {
+    const files = (kind: string) =>
+        (row.post_attachments as any[]).filter((a) => a.kind === kind).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    // Missing for people who may not see budgets, reports and organiser details.
+    const details = row.post_private ?? {};
+    return {
+        id: String(row.id),
+        title: row.title,
+        content: row.content,
+        clubId: String(row.club_id),
+        clubName: row.clubs.name,
+        clubImage: row.clubs.image,
+        authorId: row.author_id || '',
+        authorName: row.author_name || '',
+        type: row.type,
+        status: row.status,
+        visibility: row.visibility,
+        date: row.event_date ?? undefined,
+        time: row.time ?? undefined,
+        timeFrom: row.time_from ?? undefined,
+        timeTo: row.time_to ?? undefined,
+        location: row.location ?? undefined,
+        locationType: row.location_type,
+        locationUrl: row.location_url ?? undefined,
+        rsvps: row.rsvp_count,
+        registrationStart: row.registration_start ?? undefined,
+        registrationStartTime: row.registration_start_time ?? undefined,
+        registrationEnd: row.registration_end ?? undefined,
+        registrationEndTime: row.registration_end_time ?? undefined,
+        coverImage: row.cover_image,
+        image: row.image,
+        registrationLink: row.registration_link ?? undefined,
+        eventWhatsappLink: row.event_whatsapp_link ?? undefined,
+        totalSessions: row.total_sessions,
+        attachments: files('attachment').map(toAttachment),
+        eventPhotos: files('event_photo').map(toAttachment),
+        descriptionImages: files('description_image').map((a) => a.url),
+        relatedEventId: str(row.related_event_id),
+        relatedEventTitle: row.related_event_title ?? undefined,
+        approvedByName: row.approved_by_name ?? undefined,
+        approvedAt: row.approved_at ?? undefined,
+        eventManagerEmail: details.event_manager_email ?? undefined,
+        responseSpreadsheetUrl: details.response_spreadsheet_url ?? undefined,
+        certificateTemplate: details.certificate_template ?? undefined,
+        budgetImage: details.budget_image ?? undefined,
+        budgetVerified: details.budget_verified ?? false,
+        budgetVerifiedBy: details.budget_verified_by ?? undefined,
+        budgetVerifiedAt: details.budget_verified_at ?? undefined,
+        reportUrl: details.report_url ?? undefined,
+        reportFilename: details.report_filename ?? undefined,
+        reportSubmittedByName: details.report_submitted_by_name ?? undefined,
+        reportSubmittedAt: details.report_submitted_at ?? undefined,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+    };
+};
+
+/** The newest posts this person may see, sorted by event date. */
+export const getPosts = (): Promise<DBPost[]> =>
+    load('posts', [], async () => {
+        const columns = '*, clubs(name, image), post_attachments(*)';
+        const rows: any[] = await run(
+            supabase
+                .from('posts')
+                .select((await sessionUser()) ? `${columns}, post_private(*)` : columns)
+                .order('created_at', { ascending: false })
+                .limit(POSTS_LOADED)
+        );
+        return rows.map(toPost).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    });
+
+const FILE_KINDS = { attachments: 'attachment', eventPhotos: 'event_photo', descriptionImages: 'description_image' } as const;
+
+const addFiles = async (postId: string, kind: string, files: (Attachment | string)[]) => {
+    if (files.length === 0) return;
+    await run(
+        supabase.from('post_attachments').insert(
+            files.map((file, index) => {
+                const item: Partial<Attachment> = typeof file === 'string' ? { url: file } : file;
+                return {
+                    post_id: postId,
+                    kind,
+                    url: item.url,
+                    public_id: item.publicId || null,
+                    type: item.type || 'image',
+                    label: item.label || null,
+                    sort_order: index,
+                };
+            })
+        )
+    );
+};
+
+/** Saves the photos and files that are part of `post`. With `replace`, each given list replaces the saved one. */
+const saveFiles = async (postId: string, post: Partial<DBPost>, replace: boolean) => {
+    for (const [field, kind] of Object.entries(FILE_KINDS)) {
+        const files = post[field as keyof typeof FILE_KINDS];
+        if (!files) continue;
+        const old = replace
+            ? await run(supabase.from('post_attachments').select('id').match({ post_id: postId, kind }))
+            : [];
+        // Add before removing, so a failed save never loses what was there.
+        await addFiles(postId, kind, files);
+        if (old.length > 0) await runOnRows(supabase.from('post_attachments').delete().in('id', old.map((f) => f.id)).select('id'));
     }
 };
 
-export const createPost = async (postData: Omit<DBPost, 'id' | 'createdAt' | 'updatedAt' | 'likes' | 'rsvps'>): Promise<{ success: boolean; postId?: string; error?: string }> => {
-    try {
-        const response = await api.post('/posts', postData);
-        return { success: true, postId: response.data._id };
-    } catch (error: any) {
-        console.error('Error creating post:', error);
-        return { success: false, error: error.response?.data?.message || error.message || 'Failed to create post' };
-    }
+/** Saves the event manager and response sheet, only when one of them changed: fewer people may change these. */
+const saveOrganiser = async (postId: string, post: Partial<DBPost>) => {
+    if (post.eventManagerEmail === undefined && post.responseSpreadsheetUrl === undefined) return;
+    const saved = await run(
+        supabase.from('post_private').select('event_manager_email, response_spreadsheet_url').eq('post_id', postId).maybeSingle()
+    ) as any;
+    const before = [saved?.event_manager_email || '', saved?.response_spreadsheet_url || ''];
+    const after = [
+        (post.eventManagerEmail ?? before[0]).trim().toLowerCase(),
+        (post.responseSpreadsheetUrl ?? before[1]).trim(),
+    ];
+    if (after[0] === before[0] && after[1] === before[1]) return;
+    await run(supabase.rpc('set_event_organiser', { p_post_id: postId, p_manager_email: after[0], p_spreadsheet_url: after[1] }));
 };
 
-// Interface for event collision info
+/** Publishes a post. The database notifies people, and keeps posts by executive members as drafts. */
+export const createPost = async (
+    postData: Omit<DBPost, 'id' | 'createdAt' | 'updatedAt' | 'likes' | 'rsvps' | 'clubName' | 'authorId' | 'authorName'>
+): Promise<Result & { postId?: string }> => {
+    let postId: string | undefined;
+    const result = await attempt('create post', async () => {
+        const row = { ...toPostRow(postData), club_id: postData.clubId };
+        postId = String((await run(supabase.from('posts').insert(row).select('id').single())).id);
+    });
+    if (!postId) return result;
+    const id = postId;
+    const extras = await attempt('save the post details', async () => {
+        await saveOrganiser(id, postData);
+        await saveFiles(id, postData, false);
+    });
+    return extras.success
+        ? { success: true, postId }
+        : { success: false, postId, error: `The post was created, but some details were not saved: ${extras.error}` };
+};
+
+export const updatePost = (postId: string, postData: Partial<DBPost>): Promise<Result> =>
+    attempt('update post', async () => {
+        await saveOrganiser(postId, postData);
+        await saveFiles(postId, postData, true);
+        const row = toPostRow(postData);
+        if (Object.keys(row).length > 0) {
+            await runOnRows(supabase.from('posts').update(row).eq('id', postId).select('id'));
+        }
+    });
+
+export const approvePost = (postId: string): Promise<Result> =>
+    attempt('approve post', () =>
+        runOnRows(supabase.from('posts').update({ status: 'published' }).eq('id', postId).eq('status', 'draft').select('id'))
+    );
+
+export const deletePost = async (postId: string): Promise<boolean> =>
+    (await attempt('delete post', () => runOnRows(supabase.from('posts').delete().eq('id', postId).select('id')))).success;
+
 export interface EventCollision {
     title: string;
     time: string;
     clubName: string;
 }
 
-// Check for event time collisions
-export const checkEventTimeCollision = async (
-    date: string,
-    startTime: string
-): Promise<EventCollision[]> => {
-    try {
-        const allPosts = await getPosts();
-
-        // Filter to only events on the same date with a time field
-        const eventsOnSameDate = allPosts.filter(post =>
-            post.type === 'event' &&
-            post.date === date &&
-            post.time
-        );
-
+/** Events that day starting within 30 minutes of the given 24-hour time. */
+export const checkEventTimeCollision = (date: string, startTime: string): Promise<EventCollision[]> =>
+    load('events on that day', [], async () => {
         if (!startTime) return [];
+        const [hours, minutes] = startTime.split(':').map(Number);
+        const start = hours * 60 + minutes;
+        const events: any[] = await run(
+            supabase.from('posts').select('title, time, clubs(name)').eq('type', 'event').eq('event_date', date).not('time', 'is', null)
+        );
+        return events
+            .filter((event) => {
+                const match = event.time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+                if (!match) return false;
+                const hour = (Number(match[1]) % 12) + (match[3].toUpperCase() === 'PM' ? 12 : 0);
+                return Math.abs(start - (hour * 60 + Number(match[2]))) < 30;
+            })
+            .map((event) => ({ title: event.title, time: event.time, clubName: event.clubs.name }));
+    });
 
-        // Convert the new event's start time to minutes
-        const [newHours, newMinutes] = startTime.split(':').map(Number);
-        const newStartMinutes = newHours * 60 + newMinutes;
+// ==================== BUDGETS, REPORTS, CERTIFICATES ====================
 
-        const collisions: EventCollision[] = [];
+export const updateEventBudget = async (eventId: string, budgetImage: string): Promise<boolean> =>
+    (await attempt('save budget', () => run(supabase.rpc('set_budget', { p_post_id: eventId, p_image_url: budgetImage })))).success;
 
-        for (const event of eventsOnSameDate) {
-            // Parse existing event's time
-            const timeStr = event.time!;
-            const timeMatch = timeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+export const verifyEventBudget = async (eventId: string): Promise<boolean> =>
+    (await attempt('verify budget', () => run(supabase.rpc('verify_budget', { p_post_id: eventId })))).success;
 
-            if (timeMatch) {
-                let existingHours = parseInt(timeMatch[1]);
-                const existingMinutes = parseInt(timeMatch[2]);
-                const period = timeMatch[3].toUpperCase();
+/** A null URL deletes the report. */
+export const updateEventReport = async (eventId: string, reportUrl: string | null, reportFilename?: string): Promise<boolean> =>
+    (await attempt('save report', () =>
+        run(supabase.rpc('set_report', { p_post_id: eventId, p_url: reportUrl, p_filename: reportFilename ?? null }))
+    )).success;
 
-                if (period === 'PM' && existingHours !== 12) {
-                    existingHours += 12;
-                } else if (period === 'AM' && existingHours === 12) {
-                    existingHours = 0;
-                }
-
-                const existingStartMinutes = existingHours * 60 + existingMinutes;
-
-                // Check overlap
-                if (Math.abs(newStartMinutes - existingStartMinutes) < 30) {
-                    collisions.push({
-                        title: event.title,
-                        time: event.time!,
-                        clubName: event.clubName,
-                    });
-                }
-            }
-        }
-
-        return collisions;
-    } catch (error) {
-        console.error('Error checking event time collision:', error);
-        return [];
-    }
-};
-
-export const deletePost = async (postId: string): Promise<boolean> => {
-    try {
-        await api.delete(`/posts/${postId}`);
-        return true;
-    } catch (error) {
-        console.error('Error deleting post:', error);
-        return false;
-    }
-};
-
-export const updatePost = async (postId: string, postData: Partial<DBPost>): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.put(`/posts/${postId}`, postData);
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error updating post:', error);
-        return { success: false, error: error.response?.data?.message || error.message || 'Failed to update post' };
-    }
-};
-
-// Upload/update event budget image (Treasurer only)
-export const updateEventBudget = async (eventId: string, budgetImage: string): Promise<boolean> => {
-    try {
-        await api.put(`/posts/${eventId}/budget`, { budgetImage });
-        return true;
-    } catch (error) {
-        console.error('Error updating event budget:', error);
-        return false;
-    }
-};
-
-// Verify event budget (Advisor only)
-export const verifyEventBudget = async (eventId: string): Promise<boolean> => {
-    try {
-        await api.put(`/posts/${eventId}/budget/verify`);
-        return true;
-    } catch (error) {
-        return false;
-    }
-};
-
-// ==================== NOTIFICATIONS ====================
-
-export const getNotifications = async (_userId?: string): Promise<DBNotification[]> => {
-    try {
-        // Backend handles filtering by userId using the token usually, 
-        // but if we need explicit userId fetching we can pass it as query param if API supports it.
-        // For now our API returns global + user specific mixed.
-        const response = await api.get('/notifications');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching notifications:', error);
-        return [];
-    }
-};
-
-export const getNotification = async (_notificationId: string): Promise<DBNotification | null> => {
-    // Single notification fetch not implemented yet in backend but easy to add if needed.
-    // For now returning null or relying on cached list.
-    return null;
-};
-
-export const createNotification = async (
-    notificationData: Omit<DBNotification, 'id' | 'createdAt'>
-): Promise<string | null> => {
-    try {
-        const response = await api.post('/notifications', notificationData);
-        return response.data._id;
-    } catch (error) {
-        console.error('Error creating notification:', error);
-        return null;
-    }
-};
-
-export const deleteNotification = async (notificationId: string): Promise<boolean> => {
-    try {
-        await api.delete(`/notifications/${notificationId}`);
-        return true;
-    } catch (error) {
-        console.error('Error deleting notification:', error);
-        return false;
-    }
-};
-
-export const markNotificationAsRead = async (notificationId: string): Promise<boolean> => {
-    try {
-        await api.put(`/notifications/${notificationId}/read`, {});
-        return true;
-    } catch (error) {
-        console.error('Error marking notification as read:', error);
-        return false;
-    }
-};
-
-// ==================== CLUB MEMBERS ====================
-
-
-export const getClubMembers = async (clubId: string, termYear?: string): Promise<ClubMember[]> => {
-    try {
-        const params: Record<string, string> = {};
-        if (termYear) params.termYear = termYear;
-        const response = await api.get(`/clubs/${clubId}/members`, { params });
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching club members:', error);
-        return [];
-    }
-};
-
-export const getAllClubOfficers = async (): Promise<Record<string, ClubMember[]>> => {
-    try {
-        const response = await api.get('/clubs/all/officers');
-        const map: Record<string, ClubMember[]> = {};
-        if (Array.isArray(response.data)) {
-            for (const off of response.data) {
-                const cid = off.clubId?.toString();
-                if (cid) {
-                    if (!map[cid]) map[cid] = [];
-                    map[cid].push(mapId(off));
-                }
-            }
-        }
-        return map;
-    } catch (error) {
-        console.error('Error fetching batch club officers:', error);
-        return {};
-    }
-};
-
-export const syncClubMemberCount = async (clubId: string): Promise<number> => {
-    // Backend should handle this automatically.
-    // Return current count.
-    const clubs = await getClubs();
-    const club = clubs.find(c => c.id === clubId);
-    return club?.members || 0;
-};
-
-export const addClubMember = async (
-    clubId: string,
-    memberData: Omit<ClubMember, 'id'> & { suppressEmail?: boolean }
-): Promise<{ success: boolean; error?: string; memberId?: string }> => {
-    try {
-        const response = await api.post(`/clubs/${clubId}/members`, memberData);
-        return { success: true, memberId: response.data._id };
-    } catch (error: any) {
-        console.error('Error adding club member:', error);
-        return { success: false, error: error.response?.data?.message || error.message || "Failed to add member" };
-    }
-};
-
-// ... 
-
-export const updateClubMember = async (
-    clubId: string,
-    memberId: string,
-    updates: Partial<ClubMember>
-): Promise<boolean> => {
-    try {
-        await api.put(`/clubs/${clubId}/members/${memberId}`, updates);
-        return true;
-    } catch (error) {
-        console.error('Error updating club member:', error);
-        return false;
-    }
-};
-
-export const removeClubMember = async (
-    clubId: string,
-    memberId: string
-): Promise<boolean> => {
-    try {
-        await api.delete(`/clubs/${clubId}/members/${memberId}`);
-        return true;
-    } catch (error) {
-        console.error('Error removing club member:', error);
-        return false;
-    }
-};
-
-// ==================== MISSING HELPERS (POLYFILLS) ====================
-
-export const checkEmailExists = async (_email: string): Promise<boolean> => {
-    // Basic implementation: try to login with wrong password? No.
-    // Ideally use backend route. For now return true to allow flow.
-    return true;
-};
-
-export const getUserMemberships = async (email: string): Promise<any[]> => {
-    try {
-        const memberships: any[] = [];
-
-        // 1. Fetch regular memberships from backend (ClubMember collection)
-        try {
-            const response = await api.get('/users/memberships');
-            if (response.data && Array.isArray(response.data)) {
-                memberships.push(...response.data);
-            }
-        } catch (err) {
-            console.warn("Failed to fetch remote memberships:", err);
-        }
-
-        // 2. Check for officer roles (from Club's email fields) and merge into existing memberships
-        const clubs = await getClubs();
-        clubs.forEach(club => {
-            // Determine officer role based on Club's stored emails
-            let officerRole: string | null = null;
-            if (club.secretaryEmail?.toLowerCase() === email.toLowerCase()) {
-                officerRole = 'secretary';
-            } else if (club.presidentEmail?.toLowerCase() === email.toLowerCase()) {
-                officerRole = 'president';
-            } else if (club.treasurerEmail?.toLowerCase() === email.toLowerCase()) {
-                officerRole = 'treasurer';
-            } else if (club.advisorEmail?.toLowerCase() === email.toLowerCase()) {
-                officerRole = 'advisor';
-            }
-
-            if (!officerRole) return; // User is not an officer for this club
-
-            // Check if membership already exists
-            const existingMembership = memberships.find(m => m.clubId === club.id);
-
-            if (existingMembership) {
-                // Merge officerRole into existing membership
-                existingMembership.officerRole = officerRole;
-            } else {
-                // Add new membership with officer role
-                memberships.push({
-                    clubId: club.id,
-                    clubName: club.name,
-                    clubImage: club.image,
-                    clubIcon: '🏛️',
-                    role: officerRole, // Use officer role as the display role
-                    officerRole: officerRole,
-                    joinedAt: club.updatedAt
-                });
-            }
-        });
-
-        return memberships;
-    } catch (e) {
-        console.error("Error getting memberships", e);
-        return [];
-    }
-};
-
-export const getMemberProfileMemberships = async (email: string): Promise<any[]> => {
-    try {
-        const response = await api.get(`/users/email/${encodeURIComponent(email)}/memberships`);
-        return response.data || [];
-    } catch (e: any) {
-        console.error('Error getting member memberships', e?.response?.status, e?.message);
-        return [];
-    }
-};
-
-export const getUserRSVPsByEmail = async (_email: string): Promise<EventRSVP[]> => {
-    try {
-        const response = await api.get('/posts/user/rsvps');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching user RSVPs:', error);
-        return [];
-    }
-};
-
-
-export const getEventRSVPs = async (eventId: string): Promise<EventRSVP[]> => {
-    try {
-        const response = await api.get(`/posts/${eventId}/rsvps`);
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching event RSVPs:', error);
-        return [];
-    }
-};
-
-export const createEventRSVP = async (
-    eventId: string,
-    name: string,
-    email: string
-): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.post(`/posts/${eventId}/rsvp`, { name, email });
-        return { success: true };
-    } catch (error: any) {
-        console.error("Error creating RSVP:", error);
-        return { success: false, error: error.response?.data?.message || error.message || "Failed to RSVP" };
-    }
-};
-
-
-
-export const updateParticipantAttendance = async (
-    eventId: string,
-    rsvpId: string,
-    status: 'present' | 'absent',
-    session: number = 1
-): Promise<boolean> => {
-    try {
-        await api.patch(`/posts/${eventId}/rsvps/${rsvpId}`, { status, session });
-        return true;
-    } catch (error) {
-        console.error('Error updating attendance:', error);
-        return false;
-    }
-};
-
-export const addEventParticipant = async (
-    eventId: string,
-    name: string,
-    email: string,
-    source: 'manual' | 'import' = 'manual'  // Default to manual if not specified
-): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.post(`/posts/${eventId}/rsvps/add`, { name, email, source });
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error adding participant:', error);
-        return { success: false, error: error.response?.data?.message || 'Failed to add participant' };
-    }
-};
-
-export const deleteEventParticipant = async (
-    eventId: string,
-    rsvpId: string
-): Promise<boolean> => {
-    try {
-        await api.delete(`/posts/${eventId}/rsvps/${rsvpId}`);
-        return true;
-    } catch (error) {
-        console.error('Error deleting participant:', error);
-        return false;
-    }
-};
-
-// ==================== CERTIFICATE FUNCTIONS ====================
-
-// Save certificate template URL and name position settings
 export const saveCertificateTemplate = async (
     eventId: string,
     templateUrl: string,
-    namePosition: {
-        x: number;
-        y: number;
-        fontSize: number;
-        fontFamily: string;
-        color: string;
-    }
-): Promise<boolean> => {
-    try {
-        await api.put(`/posts/${eventId}/certificate-template`, { templateUrl, namePosition });
-        return true;
-    } catch (error) {
-        console.error('Error saving certificate template:', error);
-        return false;
-    }
+    namePosition: CertificateNamePosition
+): Promise<boolean> =>
+    (await attempt('save certificate template', () =>
+        run(supabase.rpc('set_certificate_template', { p_post_id: eventId, p_template: { templateUrl, namePosition } }))
+    )).success;
+
+export const updateParticipantCertificate = async (_eventId: string, rsvpId: string, certificateUrl: string): Promise<boolean> =>
+    (await attempt('save certificate', () =>
+        run(supabase.rpc('set_certificate', { p_rsvp_id: rsvpId, p_url: certificateUrl }))
+    )).success;
+
+// ==================== REGISTRATIONS ====================
+
+const toRSVP = (row: any): EventRSVP => {
+    const sessions: number = row.posts?.total_sessions ?? 1;
+    const sessionAttendance: NonNullable<EventRSVP['sessionAttendance']> = {};
+    for (let n = 1; n <= sessions; n++) sessionAttendance[n] = 'pending';
+    for (const s of row.rsvp_attendance) if (s.session_number <= sessions) sessionAttendance[s.session_number] = s.status;
+    const statuses = Object.values(sessionAttendance);
+    return {
+        id: String(row.id),
+        eventId: String(row.event_id),
+        name: row.name,
+        email: row.email,
+        rsvpedAt: row.rsvped_at,
+        source: row.source,
+        certificateUrl: row.certificate_url ?? undefined,
+        sessionAttendance,
+        attendance: statuses.every((s) => s === 'present') ? 'present' : statuses.includes('absent') ? 'absent' : 'pending',
+    };
 };
 
-// Update participant's certificate URL after generation
-export const updateParticipantCertificate = async (
+const RSVP_COLUMNS = '*, rsvp_attendance(session_number, status), posts(total_sessions)';
+
+/** The signed-in person's own registrations. */
+export const getUserRSVPs = (): Promise<EventRSVP[]> =>
+    load('your registrations', [], async () => {
+        const email = (await sessionUser())?.email?.toLowerCase();
+        if (!email) return [];
+        const rows = await run(
+            supabase.from('event_rsvps').select(RSVP_COLUMNS).eq('email', email).order('rsvped_at', { ascending: false })
+        );
+        return rows.map(toRSVP);
+    });
+
+export const getEventRSVPs = (eventId: string): Promise<EventRSVP[]> =>
+    load('registrations', [], async () => {
+        const rows = await run(
+            supabase.from('event_rsvps').select(RSVP_COLUMNS).eq('event_id', eventId).order('rsvped_at', { ascending: false })
+        );
+        return rows.map(toRSVP);
+    });
+
+export const createEventRSVP = (eventId: string, name: string, email: string): Promise<Result> =>
+    attempt('register', () => run(supabase.rpc('rsvp_to_event', { p_event_id: eventId, p_name: name, p_email: email })));
+
+export const addEventParticipant = (
     eventId: string,
+    name: string,
+    email: string,
+    source: 'manual' | 'import' = 'manual'
+): Promise<Result> =>
+    attempt('add participant', () =>
+        run(
+            supabase
+                .from('event_rsvps')
+                .insert({ event_id: eventId, name: name.trim(), email: email.trim().toLowerCase(), source })
+        ), 'This person is already registered for this event.'
+    );
+
+export const deleteEventParticipant = async (_eventId: string, rsvpId: string): Promise<boolean> =>
+    (await attempt('remove participant', () =>
+        runOnRows(supabase.from('event_rsvps').delete().eq('id', rsvpId).select('id'))
+    )).success;
+
+export const updateParticipantAttendance = async (
+    _eventId: string,
     rsvpId: string,
-    certificateUrl: string
-): Promise<boolean> => {
-    try {
-        await api.patch(`/posts/${eventId}/rsvps/${rsvpId}/certificate`, { certificateUrl });
-        return true;
-    } catch (error) {
-        console.error('Error updating participant certificate:', error);
-        return false;
-    }
+    status: 'present' | 'absent',
+    session = 1
+): Promise<boolean> =>
+    (await attempt('mark attendance', () =>
+        run(supabase.rpc('set_attendance', { p_rsvp_id: rsvpId, p_session: session, p_status: status }))
+    )).success;
+
+// ==================== INTERESTS ====================
+
+/** Ids of the events the signed-in person bookmarked. */
+export const getUserInterests = (): Promise<string[]> =>
+    load('bookmarked events', [], async () =>
+        (await run(supabase.from('event_interests').select('event_id'))).map((row) => String(row.event_id))
+    );
+
+export const addInterest = (postId: string): Promise<Result> =>
+    attempt('bookmark event', async () =>
+        run(
+            supabase
+                .from('event_interests')
+                .upsert({ event_id: postId, user_id: await requireUserId() }, { ignoreDuplicates: true })
+        )
+    );
+
+export const removeInterest = (postId: string): Promise<Result> =>
+    attempt('remove bookmark', async () =>
+        run(supabase.from('event_interests').delete().match({ event_id: postId, user_id: await requireUserId() }))
+    );
+
+// ==================== TASKS ====================
+
+const TASK_COLUMNS = '*, task_assignees(email, name), clubs(name)';
+
+const toTask = (row: any): DBTask => ({
+    id: String(row.id),
+    title: row.title,
+    description: row.description,
+    clubId: String(row.club_id),
+    assignedTo: row.task_assignees.map((a: any) => a.name),
+    assignedToEmails: row.task_assignees.map((a: any) => a.email),
+    status: row.status,
+    deadline: row.deadline ?? undefined,
+    relatedEventId: str(row.related_event_id),
+    relatedEventTitle: row.related_event_title,
+    createdBy: row.created_by,
+    createdById: row.created_by_id || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+});
+
+export const getClubTasks = (clubId: string): Promise<DBTask[]> =>
+    load('tasks', [], async () => {
+        const rows = await run(
+            supabase
+                .from('tasks')
+                .select(TASK_COLUMNS)
+                .eq('club_id', clubId)
+                .order('deadline', { ascending: true })
+                .order('created_at', { ascending: false })
+        );
+        return rows.map(toTask);
+    });
+
+/** Tasks given to the signed-in person, in any club. */
+export const getUserTasks = (): Promise<any[]> =>
+    load('your tasks', [], async () => {
+        const email = (await sessionUser())?.email?.toLowerCase();
+        if (!email) return [];
+        const rows = await run(
+            supabase
+                .from('tasks')
+                .select(`${TASK_COLUMNS}, mine:task_assignees!inner(email)`)
+                .eq('mine.email', email)
+                .order('deadline', { ascending: true })
+                .order('created_at', { ascending: false })
+        );
+        return rows.map((row: any) => ({
+            ...toTask(row),
+            clubName: row.clubs.name,
+            eventTitle: row.related_event_title || 'General Task',
+            eventId: str(row.related_event_id) ?? null,
+        }));
+    });
+
+export const createClubTask = async (
+    taskData: Omit<DBTask, 'id' | 'createdAt' | 'updatedAt' | 'createdBy' | 'createdById'>
+): Promise<{ task: DBTask | null; error?: string }> => {
+    let task: DBTask | null = null;
+    const { error } = await attempt('create task', async () => {
+        const id = await run(
+            supabase.rpc('save_task', {
+                p_task_id: null,
+                p_club_id: taskData.clubId,
+                p_task: {
+                    title: taskData.title,
+                    description: taskData.description,
+                    status: taskData.status,
+                    deadline: taskData.deadline,
+                    related_event_id: taskData.relatedEventId,
+                    related_event_title: taskData.relatedEventTitle,
+                    assignees: taskData.assignedToEmails.map((email, i) => ({ email, name: taskData.assignedTo[i] })),
+                },
+            })
+        );
+        task = toTask(await run(supabase.from('tasks').select(TASK_COLUMNS).eq('id', id).single()));
+    });
+    return { task, error };
 };
 
-// Upload/update event report (Club Secretary/President only)
-export const updateEventReport = async (eventId: string, reportUrl: string | null, reportFilename?: string): Promise<boolean> => {
-    try {
-        await api.put(`/posts/${eventId}/report`, { reportUrl, reportFilename });
-        return true;
-    } catch (error) {
-        console.error('Error updating event report:', error);
-        return false;
-    }
-};
+export const updateTaskStatus = (taskId: string, status: DBTask['status']): Promise<Result> =>
+    attempt('update task', () => run(supabase.rpc('set_task_status', { p_task_id: taskId, p_status: status })));
 
-// ==================== USER TASKS ====================
+export const deleteClubTask = async (taskId: string): Promise<boolean> =>
+    (await attempt('delete task', () => runOnRows(supabase.from('tasks').delete().eq('id', taskId).select('id')))).success;
 
-export const getUserTasks = async (): Promise<any[]> => {
-    try {
-        const response = await api.get('/posts/user/tasks');
-        return response.data;
-    } catch (error) {
-        console.error('Error fetching user tasks:', error);
-        return [];
-    }
-};
+// ==================== NOTIFICATIONS ====================
 
-// ==================== CLUB TASKS ====================
+/** Which of these the signed-in person has read arrives with them; visitors have no read marks. */
+const latestNotifications = async (columns: string): Promise<any[]> =>
+    run(
+        supabase
+            .from('notifications')
+            .select((await sessionUser()) ? `${columns}, notification_reads(read_at)` : columns)
+            .order('created_at', { ascending: false })
+            .limit(NOTIFICATIONS_LOADED)
+    );
 
-export const getClubTasks = async (clubId: string): Promise<DBTask[]> => {
-    try {
-        const response = await api.get('/tasks', { params: { clubId } });
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching club tasks:', error);
-        return [];
-    }
-};
+const isRead = (row: any): boolean => (row.notification_reads?.length ?? 0) > 0;
 
-export const createClubTask = async (taskData: Omit<DBTask, 'id' | 'createdAt' | 'updatedAt' | 'createdBy' | 'createdById'>): Promise<{ task: DBTask | null; error?: string }> => {
-    try {
-        const response = await api.post('/tasks', taskData);
-        return { task: mapId(response.data) };
-    } catch (error: any) {
-        console.error('Error creating club task:', error);
-        return {
-            task: null,
-            error: error.response?.data?.message || error.message || 'Failed to create task'
+export const getNotifications = (): Promise<DBNotification[]> =>
+    load('notifications', [], async () =>
+        (await latestNotifications('*')).map((row) => ({
+            id: String(row.id),
+            title: row.title,
+            message: row.message,
+            type: row.type,
+            userId: str(row.user_id),
+            clubId: str(row.club_id),
+            relatedId: str(row.related_id),
+            read: isRead(row),
+            createdAt: row.created_at,
+        }))
+    );
+
+export const getUnreadNotificationCount = (): Promise<number> =>
+    load('unread count', 0, async () => (await latestNotifications('id')).filter((row) => !isRead(row)).length);
+
+export const createNotification = (
+    notification: Pick<DBNotification, 'title' | 'message' | 'type' | 'userId' | 'clubId' | 'relatedId'>
+): Promise<string | null> =>
+    load('the new notification', null, async () => {
+        const row = {
+            title: notification.title,
+            message: notification.message,
+            type: notification.type,
+            user_id: notification.userId || null,
+            club_id: notification.clubId || null,
+            related_id: notification.relatedId || null,
         };
-    }
+        return String((await run(supabase.from('notifications').insert(row).select('id').single())).id);
+    });
+
+export const deleteNotification = async (notificationId: string): Promise<boolean> =>
+    (await attempt('delete notification', () =>
+        runOnRows(supabase.from('notifications').delete().eq('id', notificationId).select('id'))
+    )).success;
+
+export const markNotificationAsRead = async (notificationId: string): Promise<boolean> => {
+    const user = await sessionUser();
+    if (!user) return false;
+    return (await attempt('mark notification as read', () =>
+        run(
+            supabase
+                .from('notification_reads')
+                .upsert({ notification_id: notificationId, user_id: user.id }, { ignoreDuplicates: true })
+        )
+    )).success;
 };
 
-export const updateClubTask = async (taskId: string, taskData: Partial<DBTask>): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.put(`/tasks/${taskId}`, taskData);
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error updating club task:', error);
-        return {
-            success: false,
-            error: error.response?.data?.message || error.message || 'Failed to update task'
-        };
-    }
+// ==================== TEACHERS ====================
+
+const INVITE = 'invite:';
+
+/** Teachers, and people an admin made a teacher who have not signed up yet. Admins only. */
+export const getTeachers = (): Promise<User[]> =>
+    load('teachers', [], async () => {
+        const [teachers, invites] = await Promise.all([
+            run(supabase.from('profiles').select('*, teacher_clubs(club_id)').eq('is_teacher', true).order('name')),
+            run(supabase.from('teacher_invites').select('*').order('name')),
+        ]);
+        return [
+            ...teachers.map((row) => ({
+                ...toProfile(row),
+                role: 'teacher' as const,
+                managedClubs: row.teacher_clubs.map((c: any) => String(c.club_id)),
+            })),
+            ...invites.map((row) => ({
+                id: INVITE + row.email,
+                email: row.email,
+                name: `${row.name} (not signed up yet)`,
+                role: 'teacher' as const,
+                managedClubs: [],
+            })),
+        ];
+    });
+
+export const assignTeacherRole = async (email: string, name: string): Promise<Result & { isNewUser?: boolean }> => {
+    let isNewUser: boolean | undefined;
+    const result = await attempt('assign teacher role', async () => {
+        const address = email.trim().toLowerCase();
+        if (!COLLEGE_EMAIL.test(address)) throw new Error('Only @walchandsangli.ac.in email addresses are allowed');
+        isNewUser = (await run(supabase.from('profiles').select('id').eq('email', address))).length === 0;
+        await run(supabase.rpc('set_teacher', { p_email: address, p_name: name, p_is_teacher: true }));
+    });
+    return { ...result, isNewUser };
 };
 
-export const deleteClubTask = async (taskId: string): Promise<boolean> => {
-    try {
-        await api.delete(`/tasks/${taskId}`);
-        return true;
-    } catch (error) {
-        console.error('Error deleting club task:', error);
-        return false;
-    }
-};
+export const removeTeacher = async (teacherId: string): Promise<boolean> =>
+    (await attempt('remove teacher', async () => {
+        const email = teacherId.startsWith(INVITE)
+            ? teacherId.slice(INVITE.length)
+            : (await run(supabase.from('profiles').select('email').eq('id', teacherId).single())).email;
+        await run(supabase.rpc('set_teacher', { p_email: email, p_name: '', p_is_teacher: false }));
+    })).success;
 
-// ==================== REPORT SUBMISSION ====================
+const myTeacherClubIds = async (): Promise<string[]> =>
+    (await run(supabase.from('teacher_clubs').select('club_id').eq('user_id', await requireUserId()))).map((row) =>
+        String(row.club_id)
+    );
 
-// Submit event report (President/Secretary only)
-export const submitEventReport = async (
-    eventId: string,
-    reportUrl: string
-): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.post(`/posts/${eventId}/report`, { reportUrl });
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error submitting report:', error);
-        return { success: false, error: error.response?.data?.message || 'Failed to submit report' };
-    }
-};
+/** Clubs the signed-in teacher follows. */
+export const getTeacherClubs = (): Promise<DBClub[]> =>
+    load('teacher clubs', [], async () => {
+        const [ids, clubs] = await Promise.all([myTeacherClubIds(), getClubs()]);
+        return clubs.filter((club) => ids.includes(club.id!));
+    });
 
-// ==================== ADMIN: TEACHER MANAGEMENT ====================
+export const addTeacherClub = (clubId: string): Promise<Result> =>
+    attempt('add club', async () =>
+        run(supabase.from('teacher_clubs').insert({ user_id: await requireUserId(), club_id: clubId })),
+        'This club is already on your dashboard.'
+    );
 
-// Get all teachers
-export const getTeachers = async (): Promise<User[]> => {
-    try {
-        const response = await api.get('/users/teachers');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching teachers:', error);
-        return [];
-    }
-};
+export const removeTeacherClub = (clubId: string): Promise<Result> =>
+    attempt('remove club', async () =>
+        run(supabase.from('teacher_clubs').delete().match({ user_id: await requireUserId(), club_id: clubId }))
+    );
 
-// Remove a teacher
-export const removeTeacher = async (userId: string): Promise<boolean> => {
-    try {
-        await api.post('/users/remove-teacher', { userId });
-        return true;
-    } catch (error) {
-        console.error('Error removing teacher:', error);
-        return false;
-    }
-};
-
-// ==================== TEACHER ENDPOINTS ====================
-
-
-
-// Get teacher's managed clubs
-export const getTeacherClubs = async (): Promise<DBClub[]> => {
-    try {
-        const response = await api.get('/users/teacher/clubs');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching teacher clubs:', error);
-        return [];
-    }
-};
-
-// Add club to teacher's managed list
-export const addTeacherClub = async (clubId: string): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.post('/users/teacher/clubs', { clubId });
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error adding club to teacher:', error);
-        return { success: false, error: error.response?.data?.message || 'Failed to add club' };
-    }
-};
-
-// Remove club from teacher's managed list
-export const removeTeacherClub = async (clubId: string): Promise<{ success: boolean; error?: string }> => {
-    try {
-        await api.delete(`/users/teacher/clubs/${clubId}`);
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error removing club from teacher:', error);
-        return { success: false, error: error.response?.data?.message || 'Failed to remove club' };
-    }
-};
-
-// Get all reports for teacher's managed clubs
 export interface TeacherReport {
     id: string;
     eventId: string;
@@ -939,225 +1046,35 @@ export interface TeacherReport {
     clubName: string;
     reportUrl: string;
     reportFilename?: string | null;
-    reportSubmittedBy: string;
     reportSubmittedByName: string;
     reportSubmittedAt: Date;
 }
 
-export const getTeacherReports = async (): Promise<TeacherReport[]> => {
-    try {
-        const response = await api.get('/users/teacher/reports');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching teacher reports:', error);
-        return [];
-    }
-};
-
-// Assign teacher role (Admin only)
-export const assignTeacherRole = async (email: string, name: string): Promise<{ success: boolean; error?: string; isNewUser?: boolean }> => {
-    try {
-        const response = await api.post('/users/assign-teacher', { email, name });
-        return {
-            success: true,
-            isNewUser: response.data.isNewUser
-        };
-    } catch (error: any) {
-        console.error('Error assigning teacher role:', error);
-        return { success: false, error: error.response?.data?.message || 'Failed to assign teacher role' };
-    }
-};
-
-// ==================== CLUB TERMS & HANDOVER ====================
-
-export const getClubTerms = async (clubId: string): Promise<string[]> => {
-    try {
-        const response = await api.get(`/clubs/${clubId}/terms`);
-        return response.data.terms || response.data || [];
-    } catch (error) {
-        console.error('Error fetching club terms:', error);
-        return [];
-    }
-};
-
-export const handoverClubToNewYear = async (
-    clubId: string,
-    body: {
-        newTermYear: string;
-        newPresidentEmail: string;
-        newSecretaryEmail?: string;
-        newTreasurerEmail?: string;
-        newPresidentRoleTitle?: string;
-    }
-): Promise<{ success: boolean; message: string; error?: string }> => {
-    try {
-        const response = await api.post(`/clubs/${clubId}/handover`, body);
-        return { success: true, message: response.data.message || 'Handover successful' };
-    } catch (error: any) {
-        console.error('Error during club handover:', error);
-        return { success: false, message: error.response?.data?.message || 'Handover failed', error: error.response?.data?.message || error.message };
-    }
-};
-
-export const promoteClubMembers = async (
-    clubId: string,
-    body: {
-        memberIds: string[];
-        newBoardType?: 'main' | 'executive' | 'member';
-        newTermYear?: string;
-        targetBoardType?: 'main' | 'executive' | 'member';
-        targetTermYear?: string;
-    }
-): Promise<{ success: boolean; message: string; promotedCount?: number; error?: string }> => {
-    try {
-        const payload = {
-            memberIds: body.memberIds,
-            newBoardType: body.newBoardType || body.targetBoardType,
-            newTermYear: body.newTermYear || body.targetTermYear,
-        };
-        const response = await api.post(`/clubs/${clubId}/members/promote`, payload);
-        return { 
-            success: true, 
-            message: response.data.message || 'Promotion successful',
-            promotedCount: response.data.promotedCount || body.memberIds.length
-        };
-    } catch (error: any) {
-        console.error('Error promoting members:', error);
-        return { 
-            success: false, 
-            message: error.response?.data?.message || 'Promotion failed',
-            error: error.response?.data?.message || error.message 
-        };
-    }
-};
-
-// ==================== MEMBER IMPORT / EXPORT ====================
-
-export const downloadMemberTemplate = async (): Promise<Blob | null> => {
-    try {
-        const response = await api.get('/clubs/template/members', { responseType: 'blob' });
-        return response.data;
-    } catch (error) {
-        console.error('Error downloading member template:', error);
-        return null;
-    }
-};
-
-export const exportClubMembers = async (clubId: string): Promise<Blob | null> => {
-    try {
-        const response = await api.get(`/clubs/${clubId}/members/export`, { responseType: 'blob' });
-        return response.data;
-    } catch (error) {
-        console.error('Error exporting club members:', error);
-        return null;
-    }
-};
-
-// ==================== EVENT INTERESTS ====================
-
-export const addInterest = async (postId: string): Promise<{ success: boolean }> => {
-    try {
-        await api.post(`/posts/${postId}/interest`);
-        return { success: true };
-    } catch (error) {
-        console.error('Error adding interest:', error);
-        return { success: false };
-    }
-};
-
-export const removeInterest = async (postId: string): Promise<{ success: boolean }> => {
-    try {
-        await api.delete(`/posts/${postId}/interest`);
-        return { success: true };
-    } catch (error) {
-        console.error('Error removing interest:', error);
-        return { success: false };
-    }
-};
-
-export const checkInterest = async (postId: string): Promise<{ interested: boolean }> => {
-    try {
-        const response = await api.get(`/posts/${postId}/interest/check`);
-        return { interested: response.data.interested ?? false };
-    } catch {
-        return { interested: false };
-    }
-};
-
-export const getUserInterests = async (): Promise<DBPost[]> => {
-    try {
-        const response = await api.get('/posts/user/interests');
-        return response.data.map(mapId);
-    } catch (error) {
-        console.error('Error fetching user interests:', error);
-        return [];
-    }
-};
-
-// ==================== EVENT APPROVAL ====================
-
-export const approvePost = async (postId: string): Promise<{ success: boolean; message: string }> => {
-    try {
-        const response = await api.patch(`/posts/${postId}/approve`);
-        return { success: true, message: response.data.message || 'Approved successfully' };
-    } catch (error: any) {
-        console.error('Error approving post:', error);
-        return { success: false, message: error.response?.data?.message || 'Approval failed' };
-    }
-};
-
-// ==================== PDF EXPORT ====================
-
-export const exportRsvpPdf = async (postId: string): Promise<Blob | null> => {
-    try {
-        const response = await api.get(`/posts/${postId}/rsvps/export-pdf`, { responseType: 'blob' });
-        return response.data;
-    } catch (error) {
-        console.error('Error exporting RSVP PDF:', error);
-        return null;
-    }
-};
-
-// ==================== EVENT REPORT DELETE ====================
-
-export const deleteEventReport = async (postId: string): Promise<{ success: boolean }> => {
-    try {
-        await api.delete(`/posts/${postId}/report`);
-        return { success: true };
-    } catch (error) {
-        console.error('Error deleting event report:', error);
-        return { success: false };
-    }
-};
-
-// ==================== BLOB DOWNLOAD HELPER ====================
-
-/**
- * Triggers a browser download from a Blob.
- * @param blob - The Blob to download
- * @param filename - Suggested filename (e.g. "members.xlsx" or "attendance.pdf")
- */
-export const triggerBlobDownload = (blob: Blob, filename: string): void => {
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(url);
-};
-
-export const sendTestPushNotification = async (): Promise<{ success: boolean; message: string }> => {
-    try {
-        const response = await api.post('/notifications/test-push');
-        return response.data;
-    } catch (err: any) {
-        return {
-            success: false,
-            message: err.response?.data?.message || err.message || 'Failed to send test notification'
-        };
-    }
-};
-
-
+/** Event reports: all of them for admins, otherwise from clubs the person follows as a teacher or advises. */
+export const getTeacherReports = (): Promise<TeacherReport[]> =>
+    load('reports', [], async () => {
+        const account = await loadAccount();
+        if (!account) return [];
+        let query = supabase
+            .from('post_private')
+            .select('post_id, report_url, report_filename, report_submitted_by_name, report_submitted_at, posts!inner(title, event_date, club_id, clubs(name))')
+            .not('report_url', 'is', null)
+            .order('report_submitted_at', { ascending: false });
+        if (!account.user.roles?.includes('admin')) {
+            const advised = account.memberships.filter((m) => m.officerRole === 'advisor').map((m) => m.clubId);
+            query = query.in('posts.club_id', [...advised, ...(await myTeacherClubIds())]);
+        }
+        const rows: any[] = await run(query);
+        return rows.map((row) => ({
+            id: String(row.post_id),
+            eventId: String(row.post_id),
+            eventTitle: row.posts.title,
+            eventDate: row.posts.event_date,
+            clubId: String(row.posts.club_id),
+            clubName: row.posts.clubs.name,
+            reportUrl: row.report_url,
+            reportFilename: row.report_filename,
+            reportSubmittedByName: row.report_submitted_by_name,
+            reportSubmittedAt: row.report_submitted_at,
+        }));
+    });

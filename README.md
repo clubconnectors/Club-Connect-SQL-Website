@@ -45,8 +45,8 @@ Club-Connect is a centralized college club coordination platform that goes beyon
 ## Tech Stack
 
 Frontend: React, Tailwind CSS  
-Backend & Database: Firebase Firestore  
-Authentication: Firebase Authentication  
+Database & Access Rules: Supabase (Postgres), see `supabase/README.md`  
+Authentication: Supabase Auth  
 Media Storage: Cloudinary  
 Version Control: Git and GitHub  
 
@@ -54,11 +54,11 @@ Version Control: Git and GitHub
 
 ## Google Technologies Used
 
-- Firebase Authentication
-Used for secure login and role-based access control.
+- Google Sign-In
+Used for login with a college Google account.
 
-- Firebase Firestore
-Used for real-time storage of events, tasks, and club data.
+- Firebase Cloud Messaging
+Used for push notifications.
 
 - Google Calendar API
 Used to sync events and prevent scheduling conflicts.
@@ -111,7 +111,12 @@ npm install
 
 Environment Setup
 
-Create a .env file in the root directory and add the following:
+Copy `.env.example` to `.env`. It already has the public Supabase values:
+
+```bash
+VITE_SUPABASE_URL=https://your-project.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=your_publishable_key
+```
 
 Firebase Configuration
 ```bash
@@ -129,12 +134,6 @@ Cloudinary Configuration
 
 VITE_CLOUDINARY_CLOUD_NAME=your_cloudinary_name
 VITE_CLOUDINARY_UPLOAD_PRESET=your_upload_preset
-```
-Brevo (Sendinblue) Configuration
-```bash
-# Backend .env
-BREVO_API_KEY=your_brevo_api_key
-EMAIL_USER=your_verified_sender_email
 ```
 AI Integration
 ```bash

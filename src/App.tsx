@@ -11,7 +11,6 @@ import Events from './pages/Events';
 import Announcements from './pages/Announcements';
 import ClubDetail from './pages/ClubDetail';
 import PostDetail from './pages/PostDetail';
-import { SSEProvider } from './context/SSEContext';
 import BottomNav from './components/BottomNav';
 import Footer from './components/Footer';
 import InstallAppModal, { PWAFloatingBanner, NotificationPromptBanner } from './components/InstallAppModal';
@@ -285,13 +284,11 @@ function App() {
   return (
     <DarkModeProvider>
       <AuthProvider>
-        <SSEProvider>
           <NavigationProvider>
             <TourProvider>
               <AppContent />
             </TourProvider>
           </NavigationProvider>
-        </SSEProvider>
       </AuthProvider>
     </DarkModeProvider>
   );

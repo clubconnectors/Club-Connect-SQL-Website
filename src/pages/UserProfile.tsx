@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
-import { getUserProfile, updateUserProfile, getUserMemberships, getUserRSVPsByEmail, getPosts, getClubs, getNotifications, getClubMessages, getUserTasks } from '../lib/dbService';
+import { getUserProfile, updateUserProfile, getUserMemberships, getUserRSVPs, getPosts, getClubs, getNotifications, getClubMessages, getUserTasks } from '../lib/dbService';
 import { startAccountDeletion, finishAccountDeletion, startPasswordChange, finishPasswordChange } from '../lib/account';
 import { Page } from '../types/page';
 import { DBPost, ClubMessage, DBClub, DBNotification } from '../types/auth';
@@ -136,7 +136,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
 
         // Fetch memberships
         if (user.email) {
-          const userMemberships = await getUserMemberships(user.email);
+          const userMemberships = await getUserMemberships();
           setMemberships(userMemberships);
         }
       } else {
@@ -198,7 +198,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
 
       try {
         // Get user's RSVPs
-        const userRSVPs = await getUserRSVPsByEmail(user.email);
+        const userRSVPs = await getUserRSVPs();
 
         // Get all posts to match event details
         const allPosts = await getPosts();

@@ -3,12 +3,11 @@ import { Page } from '../types/page';
 import { useDarkMode } from '../context/DarkModeContext';
 import { User as UserType } from '../types/auth';
 import { useState, useEffect, useRef } from 'react';
-import { getNotifications } from '../lib/dbService';
+import { getUnreadNotificationCount } from '../lib/dbService';
 import { useTour } from '../context/TourContext';
 import { useNavigation } from '../context/NavigationContext';
 import ClubSwitcher from './ClubSwitcher';
 import { useAuth } from '../context/AuthContext';
-import { useSSE } from '../context/SSEContext';
 
 interface HeaderProps {
   currentPage: Page;
@@ -21,7 +20,6 @@ interface HeaderProps {
 export default function Header({ currentPage, onNavigate, onLogout, user, onOpenInstallModal }: HeaderProps) {
   const { isDarkMode, toggleDarkMode } = useDarkMode();
   const { memberships } = useAuth();
-  const { unreadNotificationCount } = useSSE();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -40,25 +38,23 @@ export default function Header({ currentPage, onNavigate, onLogout, user, onOpen
     { id: 'announcements', label: 'Announcements' },
   ];
 
-  // Fetch unread notification count on load (real-time updates handled by SSE)
+  // Unread notification count: on load, when the tab is opened again, and every 2 minutes while it is visible
   useEffect(() => {
-    if (!user) return; // Don't fetch if no user
+    if (!user) return;
 
-    const fetchNotificationCount = async () => {
-      try {
-        const notifications = await getNotifications();
-        const unread = notifications.filter(n => !n.read).length;
-        setUnreadCount(unread);
-      } catch (error) {
-        console.error('Error fetching notifications:', error);
-      }
+    const refresh = async () => {
+      if (!document.hidden) setUnreadCount(await getUnreadNotificationCount());
     };
 
-    fetchNotificationCount();
-
-    // Refresh only when tab gains focus instead of constant 30s polling
-    window.addEventListener('focus', fetchNotificationCount);
-    return () => window.removeEventListener('focus', fetchNotificationCount);
+    refresh();
+    const interval = setInterval(refresh, 2 * 60 * 1000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
   }, [user]);
 
   // Click outside handler for user menu
@@ -195,7 +191,7 @@ export default function Header({ currentPage, onNavigate, onLogout, user, onOpen
               aria-label="Notifications"
             >
               <Bell className="w-4 h-4 md:w-5 md:h-5" />
-              {(unreadCount + unreadNotificationCount) > 0 && (
+              {unreadCount > 0 && (
                 <span className="absolute top-1 right-1 md:top-1.5 md:right-1.5 w-1.5 h-1.5 md:w-2 md:h-2 bg-red-500 rounded-full border-2 border-white dark:border-slate-900 animate-pulse"></span>
               )}
             </button>

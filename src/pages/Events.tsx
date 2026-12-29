@@ -50,9 +50,7 @@ export default function Events({ onNavigateToPost, user, onManageEvent }: Events
 
                 if (user) {
                     try {
-                        const userInterests = await getUserInterests();
-                        const idSet = new Set(userInterests.map(p => p.id || '').filter(Boolean));
-                        setInterestedPostIds(idSet);
+                        setInterestedPostIds(new Set(await getUserInterests()));
                     } catch {
                         // Ignore interest fetch failure
                     }

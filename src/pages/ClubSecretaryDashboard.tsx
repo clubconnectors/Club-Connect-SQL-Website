@@ -9,9 +9,7 @@ import {
 import { Page } from '../types/page';
 import { User, DBClub, DBPost, Attachment, ClubMessage, ClubMember } from '../types/auth';
 
-import { getPosts, createPost, deletePost, createNotification, updatePost, checkEventTimeCollision, EventCollision, getEventRSVPs, createClubMessage, getClubMessages, updateEventBudget, updateClub, updateClubImage, syncClubMemberCount, getClubMembers } from '../lib/dbService';
-import api from '../lib/api';
-import { sendEventUpdateEmails, isEmailConfigured } from '../lib/emailService';
+import { getPosts, createPost, deletePost, createNotification, updatePost, checkEventTimeCollision, EventCollision, createClubMessage, getClubMessages, updateEventBudget, updateClub, updateClubImage, ALL_PRESIDENTS, getClub, getClubMembers } from '../lib/dbService';
 import CloudinaryUpload from '../components/CloudinaryUpload';
 import AttachmentGallery from '../components/AttachmentGallery';
 import MemberManager from '../components/MemberManager';
@@ -45,8 +43,7 @@ function NotificationSender({ club }: { club: DBClub }) {
         title: `${club.name}: ${title}`,
         message,
         type: 'club',
-        clubId: club.id,
-        read: false
+        clubId: club.id
       });
 
       if (notificationId) {
@@ -263,7 +260,7 @@ function ImageUploader({ clubId, currentImage, onImageUpdated }: { clubId: strin
 }
 
 // Message Sender Component
-function MessageSender({ club, user }: { club: DBClub; user: User }) {
+function MessageSender({ club }: { club: DBClub }) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [recipientGroup, setRecipientGroup] = useState<'members' | 'presidents'>('members');
@@ -277,7 +274,7 @@ function MessageSender({ club, user }: { club: DBClub; user: User }) {
 
   const loadMessages = async () => {
     if (club.id) {
-      const targetId = recipientGroup === 'members' ? club.id : 'GLOBAL_PRESIDENTS';
+      const targetId = recipientGroup === 'members' ? club.id : ALL_PRESIDENTS;
       const msgs = await getClubMessages(targetId);
       setPastMessages(msgs);
     }
@@ -295,18 +292,8 @@ function MessageSender({ club, user }: { club: DBClub; user: User }) {
     setResult(null);
 
     try {
-      const targetId = recipientGroup === 'members' ? club.id : 'GLOBAL_PRESIDENTS';
-      const targetClubName = recipientGroup === 'members' ? club.name : 'Global Presidents';
-
-      const success = await createClubMessage(targetId, {
-        clubId: targetId,
-        clubName: targetClubName,
-        senderId: user.id,
-        senderName: user.name,
-        senderRole: user.role,
-        title,
-        body,
-      });
+      const targetId = recipientGroup === 'members' ? club.id : ALL_PRESIDENTS;
+      const success = await createClubMessage(targetId, { title, body });
 
       if (success) {
         setResult({ type: 'success', text: 'Message sent successfully!' });
@@ -637,18 +624,8 @@ export default function ClubSecretaryDashboard({ onNavigate, onNavigateToPost, u
       }
 
       try {
-        // Fetch club document via API
-        const response = await api.get(`/clubs/${activeClubId}`);
-        const clubData = response.data;
-
-        // Map _id to id if needed (our API client in dbService handles posts, but we are manually fetching here)
-        // Also ensure date processing handles strings or Date objects as returned by API JSON
-        const processedClubData = {
-          ...clubData,
-          id: clubData._id || clubData.id,
-          createdAt: new Date(clubData.createdAt),
-          updatedAt: new Date(clubData.updatedAt),
-        } as DBClub;
+        const processedClubData = await getClub(activeClubId);
+        if (!processedClubData) return;
 
         setClub(processedClubData);
         setWhatsappUrl(processedClubData.whatsappUrl || '');
@@ -657,10 +634,6 @@ export default function ClubSecretaryDashboard({ onNavigate, onNavigateToPost, u
         setWebsiteUrl(processedClubData.websiteUrl || '');
         setDescription(processedClubData.description || '');
         setFullForm(processedClubData.fullForm || '');
-
-        // Sync member count
-        await syncClubMemberCount(activeClubId);
-
 
         // Fetch club members
         const members = await getClubMembers(activeClubId);
@@ -740,9 +713,6 @@ export default function ClubSecretaryDashboard({ onNavigate, onNavigateToPost, u
         ...(newPost.registrationEnd ? { registrationEnd: newPost.registrationEnd } : {}),
         ...(newPost.registrationEndTime ? { registrationEndTime: newPost.registrationEndTime } : {}),
         clubId: club.id!,
-        clubName: club.name,
-        authorId: user.id,
-        authorName: user.name,
         status: 'published',
         registrationLink: newPost.registrationLink,
         responseSpreadsheetUrl: newPost.responseSpreadsheetUrl,
@@ -756,7 +726,6 @@ export default function ClubSecretaryDashboard({ onNavigate, onNavigateToPost, u
       });
 
       if (result.success) {
-        const postId = result.postId;
         setFormMessage({ type: 'success', text: 'Post created successfully!' });
         setNewPost({
           title: '',
@@ -790,38 +759,6 @@ export default function ClubSecretaryDashboard({ onNavigate, onNavigateToPost, u
         // Refresh posts
         const allPosts = await getPosts();
         setPosts(allPosts.filter(p => isClubPost(p)));
-
-        // Create a notification for the new post
-        await createNotification({
-          title: newPost.type === 'event' ? `New Event from ${club.name}` : `New Announcement from ${club.name}`,
-          message: `${newPost.title} - ${newPost.content.substring(0, 100)}${newPost.content.length > 100 ? '...' : ''}`,
-          type: newPost.type === 'event' ? 'event' : (newPost.type === 'announcement' ? 'announcement' : 'club'),
-          read: false,
-          clubId: club.id!,
-          relatedId: postId!, // Non-null assertion safe as prompt success check passed
-        });
-
-        // Send email notifications to RSVPed attendees if this is an announcement linked to an event
-        if (newPost.type === 'announcement' && newPost.relatedEventId && isEmailConfigured()) {
-          try {
-            const rsvps = await getEventRSVPs(newPost.relatedEventId);
-            if (rsvps.length > 0) {
-              const relatedEvent = posts.find(p => p.id === newPost.relatedEventId);
-              const attendees = rsvps.map(rsvp => ({ name: rsvp.name, email: rsvp.email }));
-              await sendEventUpdateEmails(
-                attendees,
-                relatedEvent?.title || 'Event',
-                `New announcement: ${newPost.title}`,
-                club.name,
-                club.id!
-              );
-              console.log(`Sent ${rsvps.length} email notifications for event announcement`);
-            }
-          } catch (emailError) {
-            console.error('Failed to send event announcement emails:', emailError);
-            // Don't fail the post creation if emails fail
-          }
-        }
 
         // Close the modal immediately
         setIsCreatePostModalOpen(false);
@@ -870,7 +807,7 @@ export default function ClubSecretaryDashboard({ onNavigate, onNavigateToPost, u
   const handleSavePhotos = async () => {
     if (!editingPostId) return;
 
-    const success = await updatePost(editingPostId, { eventPhotos: editAttachments });
+    const { success } = await updatePost(editingPostId, { eventPhotos: editAttachments });
     if (success) {
       const allPosts = await getPosts();
       setPosts(allPosts.filter(p => isClubPost(p)));
@@ -1834,7 +1771,7 @@ export default function ClubSecretaryDashboard({ onNavigate, onNavigateToPost, u
             {/* Messages Tab */}
             {
               activeTab === 'messages' && user && (
-                <MessageSender club={club} user={user} />
+                <MessageSender club={club} />
               )
             }
 

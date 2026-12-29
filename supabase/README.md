@@ -1,6 +1,6 @@
 # ClubConnect on Supabase
 
-The database that will replace the Express and MySQL server. The website's login uses it. Its other pages, and the app, still use the Express server until they are moved over.
+The database that will replace the Express and MySQL server. The whole website uses it. The app still uses the Express server until it is moved over. Emails and push notifications are not connected yet.
 
 - `migrations/`: tables, then access rules, then functions. Run in order on an empty Supabase project.
 - `tests/run.sh`: checks what a visitor, student, member, each officer, event manager, teacher and admin can and cannot do. It needs only a local Postgres 15 or newer and creates and removes its own database.
@@ -16,6 +16,13 @@ The Supabase project is connected to this repository. Pushing a new file in `mig
 - `my_context()` returns the signed-in person's profile, roles and clubs.
 - Actions with more than one step are functions, for example `rsvp_to_event`, `save_task`, `handover_club`, `set_budget`.
 - What each club role may do is defined once, in `private.my_clubs()`.
+
+## Website code
+
+- `src/lib/dbService.ts` holds every read and write the pages make. `src/lib/downloads.ts` builds the Excel and PDF files in the browser.
+- An update or delete that the access rules block changes nothing and gives no error, so the functions check that a row came back.
+- `club_messages.club_id` is empty for messages between presidents of all clubs.
+- The unread count refreshes on load, on focus and every two minutes.
 
 ## Login
 

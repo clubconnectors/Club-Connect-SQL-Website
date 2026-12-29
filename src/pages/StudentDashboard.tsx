@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { Calendar, Clock, MapPin, ArrowLeft, CalendarCheck, History, ExternalLink, Award } from 'lucide-react';
 import { Page } from '../types/page';
 import { useAuth } from '../context/AuthContext';
-import { getUserRSVPsByEmail, getPosts } from '../lib/dbService';
+import { getUserRSVPs, getPosts } from '../lib/dbService';
 import { DBPost, EventRSVP } from '../types/auth';
 
 interface StudentDashboardProps {
@@ -48,7 +48,7 @@ export default function StudentDashboard({ onNavigate, onNavigateToPost }: Stude
 
             try {
                 // Get user's RSVPs
-                const userRSVPs = await getUserRSVPsByEmail(user.email);
+                const userRSVPs = await getUserRSVPs();
 
                 // Get all posts to match event details
                 const allPosts = await getPosts();

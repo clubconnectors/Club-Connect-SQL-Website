@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, Trash2, CheckCircle, Clock, AlertCircle, Calendar, Search, X } from 'lucide-react';
 import { DBTask, DBClub, DBPost } from '../types/auth';
-import { getClubTasks, createClubTask, updateClubTask, deleteClubTask, getClubMembers } from '../lib/dbService';
+import { getClubTasks, createClubTask, updateTaskStatus, deleteClubTask, getClubMembers } from '../lib/dbService';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface ClubTaskManagerProps {
@@ -84,7 +84,7 @@ export default function ClubTaskManager({ club, posts, members: initialMembers }
     };
 
     const updateStatus = async (taskId: string, newStatus: 'pending' | 'in-progress' | 'completed') => {
-        const { success, error } = await updateClubTask(taskId, { status: newStatus });
+        const { success, error } = await updateTaskStatus(taskId, newStatus);
         if (success) {
             setTasks(tasks.map(t => t.id === taskId ? { ...t, status: newStatus } : t));
         } else {

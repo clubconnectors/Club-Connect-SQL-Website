@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Upload, Download, CheckCircle, AlertCircle, FileSpreadsheet } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import ExcelJS from 'exceljs';
-import api from '../lib/api';
+import { importClubMembers, ImportSummary } from '../lib/dbService';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface BulkImportModalProps {
@@ -23,19 +23,11 @@ interface ParsedMember {
     'Year Joined'?: string;
 }
 
-interface ImportResult {
-    total: number;
-    added: number;
-    updated: number;
-    failed: number;
-    emailsSent: number;
-}
-
 export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onSuccess }: BulkImportModalProps) {
     const [file, setFile] = useState<File | null>(null);
-    const [previewData, setPreviewData] = useState<ParsedMember[]>([]);
+    const [rows, setRows] = useState<ParsedMember[]>([]);
     const [isProcessing, setIsProcessing] = useState(false);
-    const [result, setResult] = useState<ImportResult | null>(null);
+    const [result, setResult] = useState<ImportSummary | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     useBodyScrollLock(isOpen);
@@ -88,7 +80,7 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
                 }
             });
 
-            setPreviewData(jsonData.slice(0, 10)); // Show first 10 rows
+            setRows(jsonData);
         } catch (err) {
             console.error('Error parsing excel:', err);
             setError('Failed to parse Excel file. Please check the format.');
@@ -114,19 +106,21 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
         setError(null);
 
         try {
-            const formData = new FormData();
-            formData.append('file', file);
-
-            const response = await api.post(`/clubs/${clubId}/members/bulk-import`, formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data'
-                }
-            });
-
-            setResult(response.data.summary);
+            const year = (value?: string) => {
+                const date = new Date(value || '');
+                return isNaN(date.getTime()) ? undefined : date.toISOString();
+            };
+            setResult(await importClubMembers(clubId, rows.map(row => ({
+                name: row.Name,
+                email: row.Email,
+                role: row.Role,
+                boardType: row['Board Type'],
+                academicYear: row['Academic Year'],
+                joinedAt: year(row['Year Joined']),
+            }))));
             onSuccess();
         } catch (err: any) {
-            setError(err.response?.data?.message || 'Failed to import members');
+            setError(err.message || 'Failed to import members');
         } finally {
             setIsProcessing(false);
         }
@@ -176,7 +170,7 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
 
     const resetModal = () => {
         setFile(null);
-        setPreviewData([]);
+        setRows([]);
         setResult(null);
         setError(null);
         onClose();
@@ -217,9 +211,9 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
                                 <p className="text-slate-600 dark:text-slate-400">Members have been successfully imported</p>
                             </div>
 
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                            <div className="grid grid-cols-3 gap-4">
                                 <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-xl text-center">
-                                    <p className="text-3xl font-bold text-blue-600 dark:text-blue-400">{result.total}</p>
+                                    <p className="text-3xl font-bold text-blue-600 dark:text-blue-400">{result.added + result.updated + result.failed.length}</p>
                                     <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">Total Processed</p>
                                 </div>
                                 <div className="bg-green-50 dark:bg-green-900/20 p-4 rounded-xl text-center">
@@ -230,17 +224,18 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
                                     <p className="text-3xl font-bold text-blue-600 dark:text-blue-400">{result.updated}</p>
                                     <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">Updated</p>
                                 </div>
-                                <div className="bg-purple-50 dark:bg-purple-900/20 p-4 rounded-xl text-center">
-                                    <p className="text-3xl font-bold text-purple-600 dark:text-purple-400">{result.emailsSent}</p>
-                                    <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">Emails Sent</p>
-                                </div>
                             </div>
 
-                            {result.failed > 0 && (
+                            {result.failed.length > 0 && (
                                 <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-4">
                                     <p className="text-red-600 dark:text-red-400 font-semibold">
-                                        {result.failed} member(s) failed to import
+                                        {result.failed.length} member(s) failed to import
                                     </p>
+                                    <ul className="mt-2 text-sm text-red-600 dark:text-red-400 max-h-40 overflow-y-auto">
+                                        {result.failed.map(f => (
+                                            <li key={f.row}>Row {f.row + 1}{f.email ? ` (${f.email})` : ''}: {f.error}</li>
+                                        ))}
+                                    </ul>
                                 </div>
                             )}
 
@@ -294,14 +289,14 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
                                             <div>
                                                 <p className="font-semibold text-slate-900 dark:text-white">{file.name}</p>
                                                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                                                    {(file.size / 1024).toFixed(2)} KB • {previewData.length} rows
+                                                    {(file.size / 1024).toFixed(2)} KB • {rows.length} rows
                                                 </p>
                                             </div>
                                         </div>
                                         <button
                                             onClick={() => {
                                                 setFile(null);
-                                                setPreviewData([]);
+                                                setRows([]);
                                             }}
                                             className="text-red-600 hover:text-red-700"
                                         >
@@ -310,7 +305,7 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
                                     </div>
 
                                     {/* Preview Table */}
-                                    {previewData.length > 0 && (
+                                    {rows.length > 0 && (
                                         <div>
                                             <h3 className="font-semibold text-slate-900 dark:text-white mb-3">
                                                 Preview (first 10 rows)
@@ -328,7 +323,7 @@ export default function BulkImportModal({ isOpen, onClose, clubId, clubName, onS
                                                         </tr>
                                                     </thead>
                                                     <tbody>
-                                                        {previewData.map((row, idx) => (
+                                                        {rows.slice(0, 10).map((row, idx) => (
                                                             <tr key={idx} className="border-t border-slate-200 dark:border-slate-700">
                                                                 <td className="px-2 sm:px-4 py-2 text-slate-900 dark:text-white whitespace-nowrap">{row.Name}</td>
                                                                 <td className="px-2 sm:px-4 py-2 text-slate-600 dark:text-slate-400 whitespace-nowrap text-xs sm:text-sm">{row.Email}</td>

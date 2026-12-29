@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, Edit2, Trash2, UserPlus, X, Check, Users, Download, Upload, ChevronDown, ArrowUpCircle, Shuffle } from 'lucide-react';
 import { ClubMember, ClubMembership, UserRole, derivePermissions } from '../types/auth';
-import { getClubMembers, addClubMember, updateClubMember, removeClubMember, getClubTerms, handoverClubToNewYear, promoteClubMembers, downloadMemberTemplate, exportClubMembers, triggerBlobDownload } from '../lib/dbService';
+import { getClubMembers, addClubMember, updateClubMember, removeClubMember, getClubTerms, handoverClubToNewYear, promoteClubMembers } from '../lib/dbService';
+import { memberTemplate, membersToExcel, triggerBlobDownload } from '../lib/downloads';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import BulkImportModal from './BulkImportModal';
 import ConfirmModal from './ConfirmModal';
@@ -104,7 +105,7 @@ export default function MemberManager({ clubId, clubName, isReadOnly = false, us
         getClubTerms(clubId).then(terms => {
             if (terms.length > 0) {
                 setAvailableTerms(terms);
-                setSelectedTerm(terms[terms.length - 1]); // Default to latest term
+                setSelectedTerm(terms[terms.length - 1]); // Newest year
             }
         }).catch(() => {});
     }, [clubId]);
@@ -438,7 +439,7 @@ export default function MemberManager({ clubId, clubName, isReadOnly = false, us
                         {canManage && (
                             <button
                                 onClick={async () => {
-                                    const blob = await downloadMemberTemplate();
+                                    const blob = await memberTemplate();
                                     if (blob) triggerBlobDownload(blob, 'members_template.xlsx');
                                 }}
                                 className="flex-1 sm:flex-none bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 px-2 sm:px-3 py-2 rounded-lg font-semibold transition-all flex items-center justify-center gap-2 text-xs"
@@ -452,7 +453,7 @@ export default function MemberManager({ clubId, clubName, isReadOnly = false, us
                         {canExport && (
                             <button
                                 onClick={async () => {
-                                    const blob = await exportClubMembers(clubId);
+                                    const blob = await membersToExcel(members);
                                     if (blob) triggerBlobDownload(blob, `${clubName}_roster.xlsx`);
                                     else exportToCSV();
                                 }}
@@ -1127,10 +1128,7 @@ export default function MemberManager({ clubId, clubName, isReadOnly = false, us
                 onClose={() => setIsBulkImportOpen(false)}
                 clubId={clubId}
                 clubName={clubName}
-                onSuccess={() => {
-                    setIsBulkImportOpen(false);
-                    fetchMembers(false);
-                }}
+                onSuccess={() => fetchMembers(true)}
             />
 
             {/* Confirm Modal */}

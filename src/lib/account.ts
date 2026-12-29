@@ -210,7 +210,7 @@ export const loadAccount = async (): Promise<AccountContext | null> => {
       clubSlug: m.club_slug || '',
       role: m.role,
       boardType: m.board_type,
-      officerRole: kind in OFFICER_KINDS ? kind : null,
+      officerRole: kind in OFFICER_KINDS ? (kind as ClubMembership['officerRole']) : null,
       permissionRole: m.permission_role as PermissionRole,
       isCurrent: true,
       joinedAt: new Date(m.joined_at),

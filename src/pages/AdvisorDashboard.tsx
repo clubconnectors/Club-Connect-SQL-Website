@@ -15,7 +15,7 @@ interface AdvisorDashboardProps {
 }
 
 export default function AdvisorDashboard({ onNavigate, onNavigateToPost }: AdvisorDashboardProps) {
-    const { user } = useAuth();
+    const { user, memberships } = useAuth();
     const { selectedMembership } = useNavigation();
     const activeClubId = selectedMembership?.clubId || user?.clubId;
 
@@ -61,7 +61,7 @@ export default function AdvisorDashboard({ onNavigate, onNavigateToPost }: Advis
             }
 
             if (selectedMembership && selectedMembership.clubId === activeClubId) {
-                if (selectedMembership.role.toLowerCase() !== 'advisor') {
+                if (selectedMembership.role.toLowerCase() !== 'advisor' && selectedMembership.officerRole !== 'advisor') {
                     console.warn(`User ${user?.email} attempted to access Advisor Dashboard for ${activeClubId} but is ${selectedMembership.role}`);
                     onNavigate('home');
                     return;
@@ -78,7 +78,7 @@ export default function AdvisorDashboard({ onNavigate, onNavigateToPost }: Advis
                     setClubName(foundClub.name);
                     setClub(foundClub);
 
-                    if (user?.role !== 'admin' && foundClub.advisorEmail !== user?.email) {
+                    if (user?.role !== 'admin' && !memberships.some(m => m.clubId === activeClubId && m.officerRole === 'advisor')) {
                         console.warn(`User ${user?.email} is not the assigned advisor for ${foundClub.name}`);
                         onNavigate('home');
                         return;
@@ -106,7 +106,7 @@ export default function AdvisorDashboard({ onNavigate, onNavigateToPost }: Advis
         };
 
         loadData();
-    }, [activeClubId, selectedMembership, user, onNavigate]);
+    }, [activeClubId, selectedMembership, user, memberships, onNavigate]);
 
     const downloadFile = async (url: string, filename: string) => {
         try {
@@ -193,11 +193,11 @@ export default function AdvisorDashboard({ onNavigate, onNavigateToPost }: Advis
             const clubId = club.id!;
             let result;
             if (editingRole === 'secretary') {
-                result = await createClubSecretary(roleForm.email, roleForm.name, clubId, club.name);
+                result = await createClubSecretary(roleForm.email, roleForm.name, clubId);
             } else if (editingRole === 'president') {
-                result = await createClubPresident(roleForm.email, roleForm.name, clubId, club.name);
+                result = await createClubPresident(roleForm.email, roleForm.name, clubId);
             } else {
-                result = await createClubTreasurer(roleForm.email, roleForm.name, clubId, club.name);
+                result = await createClubTreasurer(roleForm.email, roleForm.name, clubId);
             }
 
             if (result.success) {

@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Download, X, Share, PlusSquare, Smartphone, Bell, CheckCircle2, ArrowRight, ExternalLink } from 'lucide-react';
 import { registerPushNotifications, isPushSupported, getNotificationPermissionState, runPushDiagnostic } from '../lib/pushNotifications';
-import { sendTestPushNotification } from '../lib/dbService';
 import { useAuth } from '../context/AuthContext';
 
 interface InstallAppModalProps {
@@ -117,21 +116,6 @@ export default function InstallAppModal({ isOpen, onClose }: InstallAppModalProp
   const [pushStatus, setPushStatus] = useState<'idle' | 'enabling' | 'enabled' | 'error'>(() => {
     return notificationPermission === 'granted' ? 'enabled' : 'idle';
   });
-  const [testPushMessage, setTestPushMessage] = useState<string | null>(null);
-  const [isTestingPush, setIsTestingPush] = useState(false);
-
-  const handleSendTestPush = async () => {
-    setIsTestingPush(true);
-    setTestPushMessage(null);
-    try {
-      const res = await sendTestPushNotification();
-      setTestPushMessage(res.message);
-    } catch (e: any) {
-      setTestPushMessage(e.message || 'Failed to send');
-    } finally {
-      setIsTestingPush(false);
-    }
-  };
 
   const [diagnosticReport, setDiagnosticReport] = useState<any | null>(null);
   const [isRunningDiag, setIsRunningDiag] = useState(false);
@@ -349,13 +333,6 @@ export default function InstallAppModal({ isOpen, onClose }: InstallAppModalProp
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                       <CheckCircle2 className="w-4 h-4" /> Enabled
                     </span>
-                    <button
-                      onClick={handleSendTestPush}
-                      disabled={isTestingPush}
-                      className="px-2.5 py-1 bg-[#DAA520] hover:bg-[#c99a1d] text-[#002147] text-xs font-bold rounded-lg shadow-sm transition-all disabled:opacity-50"
-                    >
-                      {isTestingPush ? 'Testing...' : 'Send Test Alert'}
-                    </button>
                   </div>
                 ) : (
                   <button
@@ -367,12 +344,6 @@ export default function InstallAppModal({ isOpen, onClose }: InstallAppModalProp
                   </button>
                 )}
               </div>
-            )}
-
-            {testPushMessage && (
-              <p className="mt-2 text-xs text-blue-800 dark:text-blue-300 bg-blue-100/50 dark:bg-slate-700/50 p-2 rounded-lg break-words">
-                {testPushMessage}
-              </p>
             )}
 
             {/* Quick Diagnostic helper */}
@@ -559,21 +530,6 @@ export function NotificationPromptBanner() {
         {statusMsg && (
           <div className="flex items-center justify-between gap-2 bg-black/40 p-2.5 rounded-xl text-xs text-amber-200">
             <span className="break-words flex-1">{statusMsg}</span>
-            {permission === 'granted' && (
-              <button
-                onClick={async () => {
-                  try {
-                    await sendTestPushNotification();
-                    setStatusMsg('🔔 Alert dispatched! Lock your iPhone to check lock screen.');
-                  } catch (e: any) {
-                    setStatusMsg('⚠️ ' + (e.message || 'Could not send test'));
-                  }
-                }}
-                className="px-2.5 py-1 bg-[#DAA520] hover:bg-[#c99a1d] text-[#002147] font-bold rounded-lg shadow-sm text-xs flex-shrink-0 transition-transform active:scale-95"
-              >
-                Send Test
-              </button>
-            )}
           </div>
         )}
       </div>
