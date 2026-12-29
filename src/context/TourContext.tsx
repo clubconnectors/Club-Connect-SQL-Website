@@ -1,0 +1,248 @@
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { driver, DriveStep } from 'driver.js';
+import 'driver.js/dist/driver.css';
+import { useNavigation } from './NavigationContext';
+import { getClubs } from '../lib/dbService';
+
+interface TourContextType {
+    startTour: () => void;
+    isTourActive: boolean;
+}
+
+const TourContext = createContext<TourContextType | undefined>(undefined);
+
+export function TourProvider({ children }: { children: React.ReactNode }) {
+    const [isTourActive, setIsTourActive] = useState(false);
+    const { navigateToPage, navigateToClub } = useNavigation();
+    const driverObj = useRef<any>(null);
+    const [firstClubId, setFirstClubId] = useState<string | null>(null);
+
+    // Fetch a sample club ID for the tour
+    useEffect(() => {
+        const fetchClubInit = async () => {
+            try {
+                const clubs = await getClubs();
+                if (clubs.length > 0) {
+                    setFirstClubId(clubs[0].id || null);
+                }
+            } catch (error) {
+                console.error("Error fetching clubs for tour:", error);
+            }
+        };
+        fetchClubInit();
+    }, []);
+
+    const waitForElement = (selector: string): Promise<void> => {
+        return new Promise((resolve) => {
+            if (document.querySelector(selector)) {
+                return resolve();
+            }
+
+            const observer = new MutationObserver((_mutations, obs) => {
+                if (document.querySelector(selector)) {
+                    obs.disconnect();
+                    resolve();
+                }
+            });
+
+            observer.observe(document.body, {
+                childList: true,
+                subtree: true,
+            });
+
+            // Fallback timeout
+            setTimeout(() => {
+                observer.disconnect();
+                resolve();
+            }, 5000);
+        });
+    };
+
+    const steps: DriveStep[] = [
+        // --- HOME PAGE ---
+        {
+            element: '#tour-logo',
+            popover: {
+                title: 'Welcome to Club Connect',
+                description: 'I am Jarvis, your AI Campus Guide. I will take you on a tour of the Platform.',
+                side: 'bottom',
+                align: 'start'
+            },
+            onHighlightStarted: async () => {
+                navigateToPage('home');
+                await waitForElement('#tour-logo');
+            }
+        },
+        {
+            element: '#tour-stats-clubs-card',
+            popover: {
+                title: 'Club Statistics',
+                description: 'See the total number of active clubs on campus.',
+                side: 'top'
+            },
+            onHighlightStarted: () => {
+                const el = document.querySelector('#tour-stats-clubs-card');
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        },
+        {
+            element: '#tour-stats-events-card',
+            popover: {
+                title: 'Event Statistics',
+                description: 'Check how many upcoming events are scheduled.',
+                side: 'top'
+            },
+            onHighlightStarted: () => {
+                const el = document.querySelector('#tour-stats-events-card');
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        },
+
+        {
+            element: '#tour-upcoming-events',
+            popover: {
+                title: 'Featured Events',
+                description: 'Stay updated with the latest campus happenings right here.',
+                side: 'top'
+            },
+            onHighlightStarted: () => {
+            }
+        },
+        {
+            element: '#tour-calendar-section',
+            popover: {
+                title: 'Campus Calendar',
+                description: 'Plan your schedule efficiently with the interactive calendar.',
+                side: 'top'
+            },
+            onHighlightStarted: () => {
+            }
+        },
+
+        // --- DASHBOARD PAGE ---
+        {
+            element: '#nav-dashboard',
+            popover: {
+                title: 'Clubs',
+                description: 'Explore all available clubs and join the ones that interest you.',
+                side: 'bottom'
+            },
+            onHighlightStarted: async () => {
+                navigateToPage('dashboard');
+                // await waitForElement('#nav-dashboard'); // Header is always there
+            }
+        },
+
+        // --- CLUB DETAIL PAGE (Dynamic Member Board) ---
+        ...(firstClubId ? [{
+            element: '#tour-member-board',
+            popover: {
+                title: 'Club Member Board',
+                description: 'Meet the dedicated team behind the club. You can see their roles and profiles here.',
+                side: 'left' as const
+            },
+            onHighlightStarted: async () => {
+                navigateToClub(firstClubId);
+                await waitForElement('#tour-member-board');
+            }
+        }] : []),
+
+        // --- EVENTS PAGE ---
+        {
+            element: '#nav-events',
+            popover: {
+                title: 'Events',
+                description: 'Browse upcoming and past events from all clubs.',
+                side: 'bottom'
+            },
+            onHighlightStarted: async () => {
+                navigateToPage('events');
+                // await waitForElement('#nav-events');
+            }
+        },
+
+        // --- ANNOUNCEMENTS PAGE ---
+        {
+            element: '#nav-announcements',
+            popover: {
+                title: 'Announcements',
+                description: 'Stay updated with important news and notices.',
+                side: 'bottom'
+            },
+            onHighlightStarted: async () => {
+                navigateToPage('announcements');
+                // await waitForElement('#nav-announcements');
+            }
+        },
+
+        // --- HEADER ELEMENTS ---
+        {
+            element: '#tour-dark-mode-toggle',
+            popover: {
+                title: 'Light & Dark Mode',
+                description: 'Toggle between themes to suit your preference.',
+                side: 'bottom',
+                align: 'end'
+            },
+            onHighlightStarted: async () => {
+                // Ensure header is visible
+            }
+        },
+        {
+            element: '#tour-notifications',
+            popover: {
+                title: 'Notification Center',
+                description: 'Your hub for real-time alerts and messages.',
+                side: 'bottom',
+                align: 'end'
+            },
+            onHighlightStarted: async () => {
+            }
+        },
+        {
+            element: '#tour-profile',
+            popover: {
+                title: 'User Profile',
+                description: 'Manage your account settings and preferences here.',
+                side: 'bottom',
+                align: 'end'
+            },
+            onHighlightStarted: () => {
+            }
+        },
+
+
+
+    ];
+
+    const startTour = () => {
+        setIsTourActive(true);
+
+        driverObj.current = driver({
+            showProgress: true,
+            steps: steps,
+            popoverClass: 'jarvis-theme', // Custom class for "cool" styling
+            onDestroyStarted: () => {
+                setIsTourActive(false);
+                window.speechSynthesis.cancel();
+                driverObj.current?.destroy();
+            },
+        });
+
+        driverObj.current.drive();
+    };
+
+    return (
+        <TourContext.Provider value={{ startTour, isTourActive }}>
+            {children}
+        </TourContext.Provider>
+    );
+}
+
+export function useTour() {
+    const context = useContext(TourContext);
+    if (context === undefined) {
+        throw new Error('useTour must be used within a TourProvider');
+    }
+    return context;
+}

@@ -1,0 +1,381 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* Hide scrollbar but keep functionality */
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    /* IE and Edge */
+    scrollbar-width: none;
+    /* Firefox */
+  }
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+    /* Chrome, Safari and Opera */
+  }
+
+  /* Mobile-first compact utilities */
+  .text-mobile-sm {
+    @apply text-xs md:text-sm;
+  }
+
+  .text-mobile-base {
+    @apply text-sm md:text-base;
+  }
+
+  .text-mobile-lg {
+    @apply text-base md:text-lg;
+  }
+
+  .text-mobile-xl {
+    @apply text-lg md:text-xl;
+  }
+
+  .text-mobile-2xl {
+    @apply text-xl md:text-2xl;
+  }
+
+  .text-mobile-3xl {
+    @apply text-2xl md:text-3xl;
+  }
+}
+
+/* Safe Area Support */
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 16px);
+}
+
+/* ============================
+   MESH GRADIENT BACKGROUNDS
+   ============================ */
+
+
+
+@layer base {
+  :root {
+    --background: 222.2 84% 4.9%;
+    --foreground: 210 40% 98%;
+
+    --card: 222.2 84% 4.9%;
+    --card-foreground: 210 40% 98%;
+
+    --popover: 222.2 84% 4.9%;
+    --popover-foreground: 210 40% 98%;
+
+    --primary: 189 94% 43%;
+    /* Neon Cyan #06b6d4 */
+    --primary-foreground: 222.2 47.4% 11.2%;
+
+    --secondary: 258 90% 66%;
+    /* Electric Purple #8b5cf6 */
+    --secondary-foreground: 210 40% 98%;
+
+    --muted: 217.2 32.6% 17.5%;
+    --muted-foreground: 215 20.2% 65.1%;
+
+    --accent: 217.2 32.6% 17.5%;
+    --accent-foreground: 210 40% 98%;
+
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 210 40% 98%;
+
+    --border: 217.2 32.6% 17.5%;
+    --input: 217.2 32.6% 17.5%;
+    --ring: 189 94% 43%;
+  }
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50 font-sans;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ============================
+   NEON / CYBER CARDS
+   ============================ */
+
+.glass-card {
+  /* Light Mode */
+  background: rgba(255, 255, 255, 0.7);
+  @apply border border-slate-200 backdrop-blur-xl rounded-[1.25rem];
+  box-shadow:
+    0 4px 6px -1px rgba(0, 0, 0, 0.05),
+    0 2px 4px -1px rgba(0, 0, 0, 0.03);
+}
+
+.dark .glass-card {
+  /* Dark Mode */
+  background: rgba(15, 23, 42, 0.75);
+  @apply border border-white/10;
+  box-shadow:
+    0 4px 6px -1px rgba(0, 0, 0, 0.1),
+    0 2px 4px -1px rgba(0, 0, 0, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.glass-card-hover {
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.glass-card-hover:hover {
+  @apply border-cyan-500/30 bg-white/80 dark:bg-slate-800/80;
+  transform: translateY(-2px);
+  box-shadow:
+    0 20px 25px -5px rgba(0, 0, 0, 0.1),
+    0 10px 10px -5px rgba(0, 0, 0, 0.05),
+    0 0 20px rgba(6, 182, 212, 0.15);
+  /* Neon Glow */
+}
+
+/* Gradient Cards (like "Premium Plan") */
+.gradient-card {
+  /* Light Mode */
+  background: rgba(255, 255, 255, 0.7);
+  @apply border border-slate-200 backdrop-blur-3xl rounded-[1.75rem] relative overflow-hidden;
+}
+
+.dark .gradient-card {
+  background: rgba(15, 23, 42, 0.75);
+  @apply border border-white/10;
+}
+
+.gradient-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.dark .gradient-card::before {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Input Fields */
+.glass-input {
+  @apply bg-white/50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-2xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500;
+  transition: all 0.2s;
+}
+
+.glass-input:focus {
+  @apply border-cyan-500/50 ring-2 ring-cyan-500/20 outline-none bg-white/80 dark:bg-slate-900/80;
+}
+
+/* Floating Bottom Nav */
+.floating-nav {
+  @apply fixed bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-2 rounded-full;
+  background: rgba(255, 255, 255, 0.85);
+  /* Light Mode bg */
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  /* Light Mode border */
+  box-shadow:
+    0 20px 40px -10px rgba(0, 0, 0, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  z-index: 50;
+  width: auto;
+  min-width: 300px;
+  justify-content: space-between;
+}
+
+.dark .floating-nav {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 20px 40px -10px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.nav-item {
+  @apply relative p-3 rounded-full text-slate-400 transition-all duration-300;
+}
+
+.nav-item.active {
+  @apply text-cyan-400 bg-cyan-950/30;
+  box-shadow: 0 0 15px rgba(6, 182, 212, 0.15);
+}
+
+.nav-item.active::after {
+  content: '';
+  @apply absolute -bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 bg-cyan-400 rounded-full;
+  box-shadow: 0 0 8px cyan;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  @apply bg-transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply bg-slate-800 rounded-full;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-slate-700;
+}
+
+/* ============================
+   GLASS HEADER (Floating Island)
+   ============================ */
+.glass-header {
+  @apply bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-xl border border-slate-200 dark:border-white/10 rounded-2xl transition-all duration-300;
+  box-shadow:
+    0 4px 6px -1px rgba(0, 0, 0, 0.1),
+    0 2px 4px -1px rgba(0, 0, 0, 0.06);
+}
+
+.dark .glass-header {
+  box-shadow:
+    0 10px 15px -3px rgba(0, 0, 0, 0.3),
+    0 4px 6px -2px rgba(0, 0, 0, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* ============================
+   JARVIS THEME FOR CAMPUS TOUR
+   ============================ */
+.driver-popover.jarvis-theme {
+  background-color: rgba(15, 23, 42, 0.95);
+  backdrop-filter: blur(12px);
+  color: #ffffff;
+  border: 1px solid rgba(6, 182, 212, 0.5);
+  box-shadow: 0 0 20px rgba(6, 182, 212, 0.3), 0 10px 30px rgba(0, 0, 0, 0.5);
+  border-radius: 16px;
+  padding: 20px;
+  font-family: 'Inter', sans-serif;
+  max-width: 350px;
+}
+
+.driver-popover.jarvis-theme .driver-popover-title {
+  font-size: 18px;
+  font-weight: 800;
+  color: #22d3ee;
+  margin-bottom: 8px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.driver-popover.jarvis-theme .driver-popover-title::before {
+  content: "";
+}
+
+.driver-popover.jarvis-theme .driver-popover-description {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #e2e8f0;
+}
+
+/* Buttons */
+.driver-popover.jarvis-theme .driver-popover-footer button {
+  background-color: transparent;
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  text-shadow: none;
+  transition: all 0.2s ease;
+}
+
+.driver-popover.jarvis-theme .driver-popover-footer button:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.driver-popover.jarvis-theme .driver-popover-footer button.driver-popover-next-btn {
+  background: #0284c7;
+  color: white;
+  border: none;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(8, 145, 178, 0.4);
+}
+
+.driver-popover.jarvis-theme .driver-popover-footer button.driver-popover-next-btn:hover {
+  background: #0369a1;
+  transform: translateY(-1px);
+}
+
+/* Arrow */
+.driver-popover.jarvis-theme .driver-popover-arrow-side-left.driver-popover-arrow {
+  border-right-color: rgba(15, 23, 42, 0.95);
+}
+
+.driver-popover.jarvis-theme .driver-popover-arrow-side-right.driver-popover-arrow {
+  border-left-color: rgba(15, 23, 42, 0.95);
+}
+
+.driver-popover.jarvis-theme .driver-popover-arrow-side-top.driver-popover-arrow {
+  border-bottom-color: rgba(15, 23, 42, 0.95);
+}
+
+.driver-popover.jarvis-theme .driver-popover-arrow-side-bottom.driver-popover-arrow {
+  border-top-color: rgba(15, 23, 42, 0.95);
+}
+
+/* Confirm Modal Animations */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalSlide {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(-10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.2s ease-out;
+}
+
+.animate-modalSlide {
+  animation: modalSlide 0.25s ease-out;
+}
+
+/* OTP Animations */
+@keyframes otpShake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
+}
+
+@keyframes otpSuccess {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+  100% { transform: scale(1); }
+}
+
+.animate-otpShake {
+  animation: otpShake 0.4s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-otpSuccess {
+  animation: otpSuccess 0.4s ease-out;
+}

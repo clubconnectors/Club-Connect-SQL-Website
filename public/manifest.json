@@ -1,0 +1,23 @@
+{
+  "short_name": "ClubConnect",
+  "name": "Club Connect - Walchand College of Engineering",
+  "description": "Connect with your college clubs, discover campus events, and manage club activities seamlessly.",
+  "icons": [
+    {
+      "src": "/wce-logo.png",
+      "type": "image/png",
+      "sizes": "192x192"
+    },
+    {
+      "src": "/wce-logo.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#002147",
+  "theme_color": "#002147",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "scope": "/"
+}

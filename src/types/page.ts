@@ -1,0 +1,1 @@
+export type Page = 'login' | 'signUp' | 'home' | 'dashboard' | 'club' | 'memberBoard' | 'notifications' | 'userProfile' | 'event' | 'events' | 'announcements' | 'calendar' | 'post' | 'notification' | 'adminLogin' | 'adminDashboard' | 'clubSecretaryDashboard' | 'studentDashboard' | 'eventManagement' | 'advisorDashboard' | 'teacherDashboard' | 'resetPassword' | 'about';
