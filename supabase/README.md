@@ -29,9 +29,17 @@ The Supabase project is connected to this repository. Pushing a new file in `mig
 - `src/lib/account.ts` in the website holds every login action. Sign-up, password reset, password change and account deletion all use a 6-digit code sent by email.
 - Supabase settings this depends on, under Authentication: custom SMTP on, `{{ .Token }}` in the "Confirm sign up" and "Magic link or OTP" templates, OTP length 6, OTP expiration 600, and "Require current password when updating" off.
 
+## Who can sign up
+
+College addresses, and any address listed in `private.allowed_emails`. Add one in the Supabase SQL editor before that person signs up. With `true` they become an admin:
+
+```sql
+insert into private.allowed_emails (email, is_admin) values ('someone@example.com', true);
+```
+
 ## First admin
 
-No signup becomes admin automatically. After signing up, run this in the Supabase SQL editor:
+Use the line above, or make an existing account an admin:
 
 ```sql
 update public.profiles set is_admin = true where email = 'you@walchandsangli.ac.in';

@@ -116,6 +116,15 @@ do $$ begin
     insert into auth.users (email, email_confirmed_at) values ('someone@gmail.com', now());
     insert into test.results (name, passed) values ('other email domains are refused', false);
 exception when raise_exception then insert into test.results (name, passed) values ('other email domains are refused', true); end $$;
+insert into private.allowed_emails values ('boss@gmail.com', true), ('guest@gmail.com', false);
+insert into auth.users (email, email_confirmed_at) values ('boss@gmail.com', null), ('guest@gmail.com', now());
+select test.is('a listed address gets nothing before confirming it', $$select count(*) from public.profiles where email = 'boss@gmail.com'$$, '0');
+update auth.users set email_confirmed_at = now() where email = 'boss@gmail.com';
+select test.is('listed addresses may sign up, and only the marked one is an admin', $$select string_agg(email || ' ' || is_admin, ',' order by email) from public.profiles where email like '%gmail.com'$$, 'boss@gmail.com true,guest@gmail.com false');
+delete from auth.users where email like '%gmail.com';
+select test.sees('visitor', 'who can sign up', $$select concat_ws(' ', public.can_sign_up('Boss@gmail.com '), public.can_sign_up('a@walchandsangli.ac.in'), public.can_sign_up('b@gmail.com'), public.can_sign_up('a@b@walchandsangli.ac.in'), public.can_sign_up(null))$$, 't t f f f');
+select test.cannot('visitor', 'read the list of allowed addresses', $$select * from private.allowed_emails$$);
+select test.cannot('student', 'add an allowed address', $$insert into private.allowed_emails values ('x@gmail.com', true)$$);
 do $$ begin
     update auth.users set email = 'president2@walchandsangli.ac.in' where email like 'student@%';
     insert into test.results (name, passed) values ('an account cannot switch email', false);
@@ -403,7 +412,7 @@ select test.cannot('visitor', 'read messages', $$select * from public.club_messa
 select test.is('every table has row rules switched on', $$select count(*) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity$$, '0');
 select test.is('server functions can use every table', $$select count(*) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not has_table_privilege('service_role', oid, 'select, insert, update, delete')$$, '0');
 select test.is('visitors can write to no table', $$select count(*) from information_schema.role_table_grants where grantee = 'anon' and table_schema = 'public' and privilege_type <> 'SELECT'$$, '0');
-select test.is('visitors can call only two functions', $$select string_agg(proname, ',' order by proname) from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('anon', oid, 'execute')$$, 'rsvp_to_event,user_count');
+select test.is('visitors can call only three functions', $$select string_agg(proname, ',' order by proname) from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('anon', oid, 'execute')$$, 'can_sign_up,rsvp_to_event,user_count');
 select test.is('privileged functions pin their search path', $$select count(*) from pg_proc where pronamespace in ('public'::regnamespace, 'private'::regnamespace) and prosecdef and not coalesce(proconfig::text like '%search_path=%', false)$$, '0');
 commit;
 \o

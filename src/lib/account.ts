@@ -2,7 +2,7 @@ import { AuthError } from '@supabase/supabase-js';
 import { supabase, verifier } from './supabase';
 import { AccountResult, ClubMembership, PermissionRole, User, UserRole } from '../types/auth';
 
-export const COLLEGE_DOMAIN = '@walchandsangli.ac.in';
+const NOT_ALLOWED = 'Only @walchandsangli.ac.in email addresses are allowed';
 
 const normalise = (email: string) => email.trim().toLowerCase();
 
@@ -32,7 +32,7 @@ const fail = (error: AuthError | { message: string }): AccountResult => {
   if (code === 'same_password') return { success: false, error: 'The new password must be different from the old one.' };
   if (code === 'weak_password') return { success: false, error: error.message };
   if (error.message.includes('Database error saving new user')) {
-    return { success: false, error: `Only ${COLLEGE_DOMAIN} email addresses are allowed` };
+    return { success: false, error: NOT_ALLOWED };
   }
   return { success: false, error: error.message || 'Something went wrong. Please try again.' };
 };
@@ -94,9 +94,8 @@ const googleEmail = (credential: string): string => {
 };
 
 export const signInWithGoogle = async (credential: string): Promise<AccountResult> => {
-  if (!googleEmail(credential).endsWith(COLLEGE_DOMAIN)) {
-    return { success: false, error: `Only ${COLLEGE_DOMAIN} email addresses are allowed` };
-  }
+  const allowed = await checkCanSignUp(googleEmail(credential));
+  if (!allowed.success) return allowed;
   const { error } = await supabase.auth.signInWithIdToken({ provider: 'google', token: credential });
   return error ? fail(error) : { success: true };
 };
@@ -106,6 +105,13 @@ export const signOut = async (): Promise<void> => {
 };
 
 // ==================== SIGN UP ====================
+
+/** College addresses, and a few others listed in the database. The database checks it again. */
+export const checkCanSignUp = async (email: string): Promise<AccountResult> => {
+  const { data, error } = await supabase.rpc('can_sign_up', { p_email: email });
+  if (error) return fail(error);
+  return data ? { success: true } : { success: false, error: NOT_ALLOWED };
+};
 
 const finishSignUp = async (password: string, name?: string): Promise<AccountResult> => {
   const { data, error } = await verifier.auth.updateUser({ password });
@@ -125,9 +131,8 @@ export const signUp = async (email: string, password: string, name: string, code
 };
 
 export const signUpWithGoogle = async (credential: string, password: string, name?: string): Promise<AccountResult> => {
-  if (!googleEmail(credential).endsWith(COLLEGE_DOMAIN)) {
-    return { success: false, error: `Only ${COLLEGE_DOMAIN} email addresses are allowed` };
-  }
+  const allowed = await checkCanSignUp(googleEmail(credential));
+  if (!allowed.success) return allowed;
   const { error } = await verifier.auth.signInWithIdToken({ provider: 'google', token: credential });
   return error ? fail(error) : finishSignUp(password, name);
 };

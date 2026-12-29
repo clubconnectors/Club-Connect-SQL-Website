@@ -3,6 +3,7 @@ import { UserPlus, ArrowLeft, GraduationCap, Eye, EyeOff, Mail, AlertCircle } fr
 import { GoogleLogin, GoogleOAuthProvider } from '@react-oauth/google';
 import { Page } from '../types/page';
 import { useAuth } from '../context/AuthContext';
+import { checkCanSignUp } from '../lib/account';
 import OtpInputField from '../components/OtpInputField';
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '507618298940-j2173uqae0u940daabqghl7moq32agls.apps.googleusercontent.com';
@@ -109,13 +110,9 @@ function SignUpPageContent({ onNavigate }: SignUpPageProps) {
             return;
         }
 
-        if (!email.endsWith('@walchandsangli.ac.in')) {
-            setError('Only @walchandsangli.ac.in email addresses are allowed');
-            return;
-        }
-
         setIsSubmitting(true);
-        const result = await sendOtp(email);
+        const allowed = await checkCanSignUp(email);
+        const result = allowed.success ? await sendOtp(email) : allowed;
         setIsSubmitting(false);
 
         if (result.success) {
@@ -267,8 +264,9 @@ function SignUpPageContent({ onNavigate }: SignUpPageProps) {
             };
 
             // Validate email domain
-            if (!googleSignupData.email.endsWith('@walchandsangli.ac.in')) {
-                setError('Only @walchandsangli.ac.in email addresses are allowed');
+            const allowed = await checkCanSignUp(googleSignupData.email);
+            if (!allowed.success) {
+                setError(allowed.error || 'This email address cannot be used');
                 return;
             }
 
