@@ -1,0 +1,22 @@
+# ClubConnect on Supabase
+
+The database that will replace the Express and MySQL server. The website and app do not use it yet.
+
+- `migrations/`: tables, then access rules, then functions. Run in order on an empty Supabase project.
+- `tests/run.sh`: checks what a visitor, student, member, each officer, event manager, teacher and admin can and cannot do. It needs only a local Postgres 15 or newer and creates and removes its own database.
+
+## Things to know when writing client code
+
+- Visitors cannot read `email` or `user_id` from `club_members`, so list the columns instead of using `select('*')`.
+- Do not send fields the database fills in: author, approver, sender, creator, year, counts. A save that includes them is refused.
+- `my_context()` returns the signed-in person's profile, roles and clubs.
+- Actions with more than one step are functions, for example `rsvp_to_event`, `save_task`, `handover_club`, `set_budget`.
+- What each club role may do is defined once, in `private.my_clubs()`.
+
+## First admin
+
+No signup becomes admin automatically. After signing up, run this in the Supabase SQL editor:
+
+```sql
+update public.profiles set is_admin = true where email = 'you@walchandsangli.ac.in';
+```
