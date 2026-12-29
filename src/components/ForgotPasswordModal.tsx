@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Mail, ArrowRight, CheckCircle, AlertCircle, Lock, Eye, EyeOff, RotateCcw, KeyRound } from 'lucide-react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { Page } from '../types/page';
-import api from '../lib/api';
+import { sendCode, verifyCode, resetPassword } from '../lib/account';
 import OtpInputField from './OtpInputField';
 import { OtpLockManager } from '../utils/otpLockManager';
 
@@ -87,28 +87,18 @@ export default function ForgotPasswordModal({ isOpen, onClose, initialEmail = ''
         setErrorMessage('');
         setUserNotFound(false);
 
-        try {
-            await api.post('/auth/forgot-password', { email: trimmedEmail });
+        const result = await sendCode(trimmedEmail);
+        setIsLoading(false);
+
+        if (result.success) {
             OtpLockManager.recordResend('forgot-password');
             setLockState(OtpLockManager.getState('forgot-password'));
             setStep('OTP');
             setOtp('');
-        } catch (error: any) {
-            console.error('Forgot password error:', error);
-            const status = error.response?.status;
-            const data = error.response?.data;
-
-            if (status === 429) {
-                OtpLockManager.lockFlow('forgot-password', 15);
-                setLockState(OtpLockManager.getState('forgot-password'));
-                triggerShake('Too many OTP requests. Please try again after 15 minutes.');
-            } else if (status === 404 || data?.code === 'USER_NOT_FOUND') {
-                setUserNotFound(true);
-            } else {
-                triggerShake(data?.message || 'Failed to send verification code. Please try again.');
-            }
-        } finally {
-            setIsLoading(false);
+        } else if (result.code === 'USER_NOT_FOUND') {
+            setUserNotFound(true);
+        } else {
+            triggerShake(result.error || 'Failed to send verification code. Please try again.');
         }
     };
 
@@ -119,22 +109,15 @@ export default function ForgotPasswordModal({ isOpen, onClose, initialEmail = ''
         setIsLoading(true);
         setErrorMessage('');
 
-        try {
-            await api.post('/auth/forgot-password', { email: email.trim().toLowerCase() });
+        const result = await sendCode(email);
+        setIsLoading(false);
+
+        if (result.success) {
             OtpLockManager.recordResend('forgot-password');
             setLockState(OtpLockManager.getState('forgot-password'));
             setOtp('');
-        } catch (error: any) {
-            console.error('Resend OTP error:', error);
-            if (error.response?.status === 429) {
-                OtpLockManager.lockFlow('forgot-password', 15);
-                setLockState(OtpLockManager.getState('forgot-password'));
-                triggerShake('Too many OTP requests. Please try again after 15 minutes.');
-            } else {
-                triggerShake(error.response?.data?.message || 'Failed to resend code.');
-            }
-        } finally {
-            setIsLoading(false);
+        } else {
+            triggerShake(result.error || 'Failed to resend code.');
         }
     };
 
@@ -149,12 +132,10 @@ export default function ForgotPasswordModal({ isOpen, onClose, initialEmail = ''
         setIsLoading(true);
         setErrorMessage('');
 
-        try {
-            await api.post('/auth/verify-reset-token', {
-                token: otp,
-                email: email.trim().toLowerCase(),
-            });
+        const result = await verifyCode(email, otp);
+        setIsLoading(false);
 
+        if (result.success) {
             // Success animation
             setIsOtpSuccess(true);
             OtpLockManager.resetAttempts('forgot-password');
@@ -162,28 +143,18 @@ export default function ForgotPasswordModal({ isOpen, onClose, initialEmail = ''
                 setStep('NEW_PASSWORD');
                 setIsOtpSuccess(false);
             }, 600);
-        } catch (error: any) {
-            console.error('Verify OTP error:', error);
-            const errData = error.response?.data;
-            const errMsg = errData?.message || '';
-            const errCode = errData?.code || '';
+        } else if (result.code !== 'INVALID_CODE') {
+            triggerShake(result.error || 'Failed to verify code. Please try again.');
+        } else {
+            const { remainingAttempts, isExhausted } = OtpLockManager.recordFailedAttempt('forgot-password');
+            setLockState(OtpLockManager.getState('forgot-password'));
 
-            if (errCode === 'OTP_EXPIRED' || (errMsg.toLowerCase().includes('expired') && !errMsg.toLowerCase().includes('invalid'))) {
-                triggerShake('Code has expired after 10 minutes. Please request a new one.');
+            if (isExhausted) {
                 setStep('EMAIL');
+                triggerShake('Too many incorrect attempts. Please request a new code.');
             } else {
-                const { remainingAttempts, isExhausted } = OtpLockManager.recordFailedAttempt('forgot-password');
-                setLockState(OtpLockManager.getState('forgot-password'));
-
-                if (errCode === 'OTP_EXHAUSTED' || isExhausted) {
-                    setStep('EMAIL');
-                    triggerShake('Too many incorrect attempts. Please request a new code.');
-                } else {
-                    triggerShake(`Invalid verification code. ${remainingAttempts} ${remainingAttempts === 1 ? 'try' : 'tries'} remaining.`);
-                }
+                triggerShake(`Invalid or expired code. ${remainingAttempts} ${remainingAttempts === 1 ? 'try' : 'tries'} remaining.`);
             }
-        } finally {
-            setIsLoading(false);
         }
     };
 
@@ -204,28 +175,23 @@ export default function ForgotPasswordModal({ isOpen, onClose, initialEmail = ''
         setIsLoading(true);
         setErrorMessage('');
 
-        try {
-            await api.post('/auth/reset-password', {
-                token: otp,
-                email: email.trim().toLowerCase(),
-                password: newPassword,
-            });
+        const result = await resetPassword(email, otp, newPassword);
+        setIsLoading(false);
 
-            OtpLockManager.resetFlow('forgot-password');
-            setStep('SUCCESS');
-
-            setTimeout(() => {
-                onClose();
-                if (onNavigate) {
-                    onNavigate('login');
-                }
-            }, 2500);
-        } catch (error: any) {
-            console.error('Reset password error:', error);
-            triggerShake(error.response?.data?.message || 'Failed to update password. Please try again.');
-        } finally {
-            setIsLoading(false);
+        if (!result.success) {
+            triggerShake(result.error || 'Failed to update password. Please try again.');
+            return;
         }
+
+        OtpLockManager.resetFlow('forgot-password');
+        setStep('SUCCESS');
+
+        setTimeout(() => {
+            onClose();
+            if (onNavigate) {
+                onNavigate('login');
+            }
+        }, 2500);
     };
 
     return typeof document !== 'undefined' ? createPortal(

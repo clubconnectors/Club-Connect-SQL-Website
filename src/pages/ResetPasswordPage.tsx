@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { ArrowLeft, Lock, Eye, EyeOff, CheckCircle, AlertCircle, KeyRound, Mail } from 'lucide-react';
 import { Page } from '../types/page';
-import api from '../lib/api';
+import { resetPassword } from '../lib/account';
 import OtpInputField from '../components/OtpInputField';
 import { OtpLockManager } from '../utils/otpLockManager';
 
@@ -63,13 +63,10 @@ export default function ResetPasswordPage({ onNavigate }: ResetPasswordPageProps
         }
 
         setIsLoading(true);
-        try {
-            await api.post('/auth/reset-password', {
-                token,
-                email: trimmedEmail,
-                password,
-            });
+        const result = await resetPassword(trimmedEmail, token, password);
+        setIsLoading(false);
 
+        if (result.success) {
             OtpLockManager.resetFlow('forgot-password');
             setStatus('success');
 
@@ -80,24 +77,15 @@ export default function ResetPasswordPage({ onNavigate }: ResetPasswordPageProps
             setTimeout(() => {
                 onNavigate('login');
             }, 2500);
-        } catch (err: any) {
-            console.error('Reset password error:', err);
-            const errData = err.response?.data;
-            const errMsg = errData?.message || 'Failed to reset password. Please try again.';
-            const errCode = errData?.code || '';
-
-            if (errCode === 'OTP_EXPIRED' || (errMsg.toLowerCase().includes('expired') && !errMsg.toLowerCase().includes('invalid'))) {
-                triggerShake('Code has expired after 10 minutes. Please request a new one.');
+        } else if (result.code !== 'INVALID_CODE') {
+            triggerShake(result.error || 'Failed to reset password. Please try again.');
+        } else {
+            const { remainingAttempts, isExhausted } = OtpLockManager.recordFailedAttempt('forgot-password');
+            if (isExhausted) {
+                triggerShake('Too many incorrect attempts. Please request a new code.');
             } else {
-                const { remainingAttempts, isExhausted } = OtpLockManager.recordFailedAttempt('forgot-password');
-                if (errCode === 'OTP_EXHAUSTED' || isExhausted) {
-                    triggerShake('Too many incorrect attempts. Please request a new code.');
-                } else {
-                    triggerShake(`Invalid verification code. ${remainingAttempts} ${remainingAttempts === 1 ? 'try' : 'tries'} remaining.`);
-                }
+                triggerShake(`Invalid or expired code. ${remainingAttempts} ${remainingAttempts === 1 ? 'try' : 'tries'} remaining.`);
             }
-        } finally {
-            setIsLoading(false);
         }
     };
 

@@ -38,23 +38,6 @@ function SignUpPageContent({ onNavigate }: SignUpPageProps) {
     const { signUp, signUpWithGoogle, sendOtp, verifyOtp, user, isAuthenticated } = useAuth();
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Check for Google signup data on mount
-    useEffect(() => {
-        const storedGoogleData = localStorage.getItem('googleSignupData');
-        if (storedGoogleData) {
-            try {
-                const parsed = JSON.parse(storedGoogleData);
-                setGoogleData(parsed);
-                setName(parsed.name);
-                setEmail(parsed.email);
-                localStorage.removeItem('googleSignupData'); // Clear after reading
-                setStep('DETAILS'); // Google signup doesn't need OTP step here as verified by Google
-            } catch {
-                console.error('Failed to parse Google signup data');
-            }
-        }
-    }, []);
-
     // Countdown timer effect with persistence
     useEffect(() => {
         const checkTimer = () => {
@@ -151,9 +134,9 @@ function SignUpPageContent({ onNavigate }: SignUpPageProps) {
                 setTimer(900);
                 setCanResend(false);
             } else {
-                const expiry = Date.now() + 15000; // 15s
+                const expiry = Date.now() + 60000; // 60s
                 localStorage.setItem('signupOtpExpiry', expiry.toString());
-                setTimer(15);
+                setTimer(60);
                 setCanResend(false);
             }
         } else {
@@ -178,19 +161,13 @@ function SignUpPageContent({ onNavigate }: SignUpPageProps) {
             setOtpAttempts(0);
             setStep('DETAILS');
         } else {
-            const errMsg = result.error || 'Invalid OTP';
-            const isExpired = errMsg.toLowerCase().includes('expired') && !errMsg.toLowerCase().includes('invalid');
-
-            if (isExpired) {
-                setOtpAttempts(0);
-                setOtp('');
-                setStep('EMAIL');
-                setError('OTP code has expired. Please request a new one.');
+            if (result.code !== 'INVALID_CODE') {
+                setError(result.error || 'Failed to verify OTP');
                 return;
             }
 
             const newAttempts = otpAttempts + 1;
-            const isExhausted = errMsg.includes('Too many incorrect attempts') || newAttempts >= MAX_OTP_ATTEMPTS;
+            const isExhausted = newAttempts >= MAX_OTP_ATTEMPTS;
             if (isExhausted) {
                 setOtpAttempts(0);
                 setOtp('');
@@ -199,7 +176,7 @@ function SignUpPageContent({ onNavigate }: SignUpPageProps) {
             } else {
                 setOtpAttempts(newAttempts);
                 const remaining = MAX_OTP_ATTEMPTS - newAttempts;
-                setError(`Invalid verification code. ${remaining} ${remaining === 1 ? 'try' : 'tries'} remaining.`);
+                setError(`Invalid or expired code. ${remaining} ${remaining === 1 ? 'try' : 'tries'} remaining.`);
             }
         }
     };
@@ -223,9 +200,9 @@ function SignUpPageContent({ onNavigate }: SignUpPageProps) {
                 setTimer(900);
                 setCanResend(false);
             } else {
-                const expiry = Date.now() + 15000; // 15s
+                const expiry = Date.now() + 60000; // 60s
                 localStorage.setItem('signupOtpExpiry', expiry.toString());
-                setTimer(15);
+                setTimer(60);
                 setCanResend(false);
             }
             setError('');

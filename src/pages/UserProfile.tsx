@@ -3,7 +3,8 @@ import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
-import { getUserProfile, updateUserProfile, getUserMemberships, getUserRSVPsByEmail, getPosts, getClubs, getNotifications, getClubMessages, getUserTasks, requestDeleteOtp, deleteAccount, changePassword, requestChangePasswordOtp } from '../lib/dbService';
+import { getUserProfile, updateUserProfile, getUserMemberships, getUserRSVPsByEmail, getPosts, getClubs, getNotifications, getClubMessages, getUserTasks } from '../lib/dbService';
+import { startAccountDeletion, finishAccountDeletion, startPasswordChange, finishPasswordChange } from '../lib/account';
 import { Page } from '../types/page';
 import { DBPost, ClubMessage, DBClub, DBNotification } from '../types/auth';
 import OtpInputField from '../components/OtpInputField';
@@ -399,7 +400,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
 
     setIsDeleting(true);
     setDeleteError('');
-    const result = await requestDeleteOtp();
+    const result = await startAccountDeletion();
     setIsDeleting(false);
 
     if (result.success) {
@@ -418,20 +419,20 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
         setResendTimer(3600);
         setCanResend(false);
       } else {
-        const expiry = Date.now() + 30000;
+        const expiry = Date.now() + 60000;
         localStorage.setItem('deleteOtpExpiry', expiry.toString());
-        setResendTimer(30);
+        setResendTimer(60);
         setCanResend(false);
       }
     } else {
-      setDeleteError(result.message || 'Failed to send verification code');
+      setDeleteError(result.error || 'Failed to send verification code');
     }
   };
 
   const handleResendDeleteOtp = async () => {
     setDeleteError('');
     setIsDeleting(true);
-    const result = await requestDeleteOtp();
+    const result = await startAccountDeletion();
     setIsDeleting(false);
 
     if (result.success) {
@@ -447,13 +448,13 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
         setResendTimer(3600);
         setCanResend(false);
       } else {
-        const expiry = Date.now() + 30000;
+        const expiry = Date.now() + 60000;
         localStorage.setItem('deleteOtpExpiry', expiry.toString());
-        setResendTimer(30);
+        setResendTimer(60);
         setCanResend(false);
       }
     } else {
-      setDeleteError(result.message || 'Failed to resend verification code');
+      setDeleteError(result.error || 'Failed to resend verification code');
     }
   };
 
@@ -462,7 +463,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
     setIsDeleting(true);
     setDeleteError('');
 
-    const result = await deleteAccount(deleteOtp);
+    const result = await finishAccountDeletion(deleteOtp);
     setIsDeleting(false);
 
     if (result.success) {
@@ -471,14 +472,8 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
       await logout();
       window.location.href = '/';
     } else {
-      const errMsg = result.message || 'Failed to delete account';
-      const isExpired = errMsg.toLowerCase().includes('expired') && !errMsg.toLowerCase().includes('invalid');
-
-      if (isExpired) {
-        setDeleteOtpAttempts(0);
-        setDeleteOtp('');
-        setDeleteStep('confirm');
-        setDeleteError('Verification code has expired. Please request a new code.');
+      if (result.code !== 'INVALID_CODE') {
+        setDeleteError(result.error || 'Failed to delete account');
         return;
       }
 
@@ -491,7 +486,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
       } else {
         setDeleteOtpAttempts(newAttempts);
         const remaining = 3 - newAttempts;
-        setDeleteError(`Invalid verification code. ${remaining} ${remaining === 1 ? 'try' : 'tries'} remaining.`);
+        setDeleteError(`Invalid or expired code. ${remaining} ${remaining === 1 ? 'try' : 'tries'} remaining.`);
       }
     }
   };
@@ -516,7 +511,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
     setIsChangingPassword(true);
     setChangePasswordError('');
 
-    const result = await requestChangePasswordOtp(currentPassword);
+    const result = await startPasswordChange(currentPassword);
     setIsChangingPassword(false);
 
     if (result.success) {
@@ -524,7 +519,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
       setChangePasswordLockState(OtpLockManager.getState('change-password'));
       setChangePasswordStep('OTP_AND_NEW');
     } else {
-      triggerChangePasswordShake(result.message || 'Current password is incorrect');
+      triggerChangePasswordShake(result.error || 'Current password is incorrect');
     }
   };
 
@@ -534,7 +529,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
     setIsChangingPassword(true);
     setChangePasswordError('');
 
-    const result = await requestChangePasswordOtp(currentPassword);
+    const result = await startPasswordChange(currentPassword);
     setIsChangingPassword(false);
 
     if (result.success) {
@@ -542,7 +537,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
       setChangePasswordLockState(OtpLockManager.getState('change-password'));
       setChangePasswordOtp('');
     } else {
-      triggerChangePasswordShake(result.message || 'Failed to resend code');
+      triggerChangePasswordShake(result.error || 'Failed to resend code');
     }
   };
 
@@ -570,7 +565,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
     setIsChangingPassword(true);
     setChangePasswordError('');
 
-    const result = await changePassword(currentPassword, newPassword, changePasswordOtp);
+    const result = await finishPasswordChange(changePasswordOtp, newPassword);
     setIsChangingPassword(false);
 
     if (result.success) {
@@ -586,10 +581,8 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
         setChangePasswordSuccess(false);
       }, 2000);
     } else {
-      const errMsg = result.message || 'Failed to change password';
-      const isExpired = errMsg.toLowerCase().includes('expired') && !errMsg.toLowerCase().includes('invalid');
-      if (isExpired) {
-        triggerChangePasswordShake('Code expired after 10 minutes. Please request a new one.');
+      if (result.code !== 'INVALID_CODE') {
+        triggerChangePasswordShake(result.error || 'Failed to change password');
       } else {
         const { remainingAttempts, isExhausted } = OtpLockManager.recordFailedAttempt('change-password');
         setChangePasswordLockState(OtpLockManager.getState('change-password'));
@@ -597,7 +590,7 @@ export default function UserProfile({ onBack, onNavigate, onNavigateToPost, onNa
           setChangePasswordStep('CURRENT');
           triggerChangePasswordShake('Too many incorrect attempts. Please request a new code.');
         } else {
-          triggerChangePasswordShake(`Invalid verification code. ${remainingAttempts} ${remainingAttempts === 1 ? 'try' : 'tries'} remaining.`);
+          triggerChangePasswordShake(`Invalid or expired code. ${remainingAttempts} ${remainingAttempts === 1 ? 'try' : 'tries'} remaining.`);
         }
       }
     }

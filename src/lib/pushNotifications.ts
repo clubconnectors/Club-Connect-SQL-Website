@@ -1,6 +1,6 @@
 import { getToken, onMessage } from 'firebase/messaging';
 import { getFirebaseMessaging } from './firebase';
-import api from './api';
+import { supabase } from './supabase';
 
 export const isPushSupported = (): boolean => {
   return typeof window !== 'undefined' && 'Notification' in window && 'serviceWorker' in navigator;
@@ -16,6 +16,14 @@ export interface PushRegistrationResult {
   token?: string;
   error?: string;
 }
+
+// Phones are linked to an account, so there is nothing to save before login.
+const saveToken = async (token: string): Promise<void> => {
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) return;
+  const { error } = await supabase.rpc('register_device', { p_token: token });
+  if (error) throw error;
+};
 
 /**
  * Request notification permission, register service worker, and send FCM token to backend
@@ -61,11 +69,11 @@ export const registerPushNotifications = async (): Promise<PushRegistrationResul
     if (currentToken) {
       // Always sync token with backend so the backend DB never misses this device
       try {
-        await api.post('/auth/fcm-token', { token: currentToken });
+        await saveToken(currentToken);
         localStorage.setItem('fcm_token', currentToken);
         console.log('✅ FCM Token successfully synced with backend.');
       } catch (apiErr: any) {
-        console.error('Failed to sync FCM token with backend:', apiErr?.response?.data || apiErr.message);
+        console.error('Failed to sync FCM token with backend:', apiErr.message);
       }
       return { success: true, token: currentToken };
     } else {
@@ -88,7 +96,8 @@ export const unregisterPushNotifications = async (): Promise<void> => {
   if (!token) return;
 
   try {
-    await api.delete('/auth/fcm-token', { data: { token } });
+    const { error } = await supabase.rpc('unregister_device', { p_token: token });
+    if (error) throw error;
     localStorage.removeItem('fcm_token');
   } catch (err) {
     console.error('Error removing FCM token on logout:', err);
@@ -115,7 +124,7 @@ export const syncStoredFcmToken = async (): Promise<void> => {
   const token = localStorage.getItem('fcm_token');
   if (token) {
     try {
-      await api.post('/auth/fcm-token', { token });
+      await saveToken(token);
       console.log('✅ Stored FCM token synced with backend.');
     } catch (e) {
       console.warn('Failed to sync stored FCM token:', e);
@@ -179,10 +188,10 @@ export const runPushDiagnostic = async (): Promise<PushDiagnosticReport> => {
     if (currentToken) {
       report.token = currentToken;
       try {
-        await api.post('/auth/fcm-token', { token: currentToken });
+        await saveToken(currentToken);
         report.backendSynced = true;
       } catch (err: any) {
-        report.error = 'Token obtained but server sync failed: ' + (err.response?.data?.message || err.message);
+        report.error = 'Token obtained but server sync failed: ' + err.message;
       }
     } else {
       report.error = 'No token returned by Firebase Messaging';

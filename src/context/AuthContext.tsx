@@ -1,7 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import api from '../lib/api';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
+import * as account from '../lib/account';
+import { supabase } from '../lib/supabase';
+import { unregisterPushNotifications } from '../lib/pushNotifications';
 import { AuthContextType, AuthState, User } from '../types/auth';
-import { getUserMemberships } from '../lib/dbService';
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -17,307 +18,76 @@ interface AuthProviderProps {
   children: ReactNode;
 }
 
+const SIGNED_OUT: AuthState = { user: null, isAuthenticated: false, isLoading: false, memberships: [] };
+
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
-  const [authState, setAuthState] = useState<AuthState>({
-    user: null,
-    isAuthenticated: false,
-    isLoading: true,
-    memberships: [],
-  });
+  const [authState, setAuthState] = useState<AuthState>({ ...SIGNED_OUT, isLoading: true });
+  // Only the newest load may update the page, so a slow old answer cannot undo a logout.
+  const latestLoad = useRef(0);
 
-  // Check for existing token on mount
-  useEffect(() => {
-    const loadUser = async () => {
-      const token = localStorage.getItem('token');
-      if (token) {
-        try {
-          const response = await api.get('/auth/me');
-
-          // Use memberships from /auth/me response (fresh from database)
-          const freshMemberships = response.data.memberships || [];
-
-          setAuthState({
-            user: response.data,
-            isAuthenticated: true,
-            isLoading: false,
-            memberships: freshMemberships,
-          });
-        } catch (error) {
-          console.error('Failed to load user', error);
-          localStorage.removeItem('token');
-          setAuthState({
-            user: null,
-            isAuthenticated: false,
-            isLoading: false,
-            memberships: [],
-          });
-        }
+  const loadUser = useCallback(async () => {
+    const load = ++latestLoad.current;
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) {
+      if (load === latestLoad.current) setAuthState(SIGNED_OUT);
+      return;
+    }
+    try {
+      const context = await account.loadAccount();
+      if (load !== latestLoad.current) return;
+      if (context) {
+        setAuthState({ ...context, isAuthenticated: true, isLoading: false });
       } else {
-        setAuthState({
-          user: null,
-          isAuthenticated: false,
-          isLoading: false,
-          memberships: [],
-        });
+        await account.signOut();
       }
-    };
-
-    loadUser();
-
-    // Periodic refresh every 5 minutes to catch role changes
-    const refreshInterval = setInterval(() => {
-      const token = localStorage.getItem('token');
-      if (token) {
-        loadUser();
-      }
-    }, 5 * 60 * 1000); // 5 minutes
-
-    // Refresh on window focus to catch changes made in other tabs
-    const handleFocus = () => {
-      const token = localStorage.getItem('token');
-      if (token) {
-        loadUser();
-      }
-    };
-    window.addEventListener('focus', handleFocus);
-
-    // Listen for 401 Unauthorized events from api interceptor
-    const handleUnauthorized = () => {
-      setAuthState({
-        user: null,
-        isAuthenticated: false,
-        isLoading: false,
-        memberships: [],
-      });
-    };
-
-    window.addEventListener('auth:unauthorized', handleUnauthorized);
-
-    return () => {
-      clearInterval(refreshInterval);
-      window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('auth:unauthorized', handleUnauthorized);
-    };
+    } catch (error) {
+      console.error('Failed to load user', error);
+      // Probably offline. Keep whoever is shown and try again at the next refresh.
+      if (load === latestLoad.current) setAuthState(prev => ({ ...prev, isLoading: false }));
+    }
   }, []);
 
-  const login = async (email: string, password: string): Promise<{ success: boolean; error?: string; remainingAttempts?: number; lockoutDuration?: number }> => {
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'TOKEN_REFRESHED') return;
+      // Supabase must not be called inside this callback, or it can lock up.
+      setTimeout(loadUser, 0);
+    });
 
-    try {
-      const response = await api.post('/auth/login', { email, password });
-      const { token } = response.data;
+    // Catch role changes made elsewhere
+    const refreshInterval = setInterval(loadUser, 5 * 60 * 1000);
+    window.addEventListener('focus', loadUser);
 
-      localStorage.setItem('token', token);
-
-      // Fetch fresh user data with memberships from /auth/me
-      const meResponse = await api.get('/auth/me');
-      const freshMemberships = meResponse.data.memberships || [];
-
-      setAuthState({
-        user: meResponse.data,
-        isAuthenticated: true,
-        isLoading: false,
-        memberships: freshMemberships,
-      });
-      return { success: true };
-    } catch (error: any) {
-      console.error('Login error:', error);
-
-
-      const result: { success: boolean; error?: string; remainingAttempts?: number; lockoutDuration?: number } = {
-        success: false,
-        error: error.response?.data?.message || 'Login failed',
-      };
-
-      if (error.response) {
-        // Parse RateLimit headers
-        const remaining = error.response.headers['ratelimit-remaining'];
-        if (remaining !== undefined) {
-          result.remainingAttempts = parseInt(remaining, 10);
-        }
-
-        const reset = error.response.headers['ratelimit-reset'];
-        const retryAfter = error.response.headers['retry-after'];
-
-        if (error.response.status === 429 || result.remainingAttempts === 0) {
-          if (retryAfter) {
-            // Retry-After is usually in seconds
-            result.lockoutDuration = parseInt(retryAfter, 10) * 1000;
-          } else if (reset) {
-            // express-rate-limit draft-7 (default) returns seconds until reset
-            const resetSeconds = parseInt(reset, 10);
-            result.lockoutDuration = resetSeconds * 1000;
-          }
-        }
-      }
-
-      return result;
-    }
-  };
+    return () => {
+      data.subscription.unsubscribe();
+      clearInterval(refreshInterval);
+      window.removeEventListener('focus', loadUser);
+    };
+  }, [loadUser]);
 
   const logout = async (): Promise<void> => {
-    localStorage.removeItem('token');
-    setAuthState({
-      user: null,
-      isAuthenticated: false,
-      isLoading: false,
-      memberships: [],
-    });
-  };
-
-  const signUp = async (email: string, password: string, name: string, otp: string): Promise<{ success: boolean; error?: string }> => {
-
-    try {
-      const response = await api.post('/auth/signup', { email, password, name, otp });
-      const { token } = response.data;
-
-      localStorage.setItem('token', token);
-
-      // Fetch fresh user data with memberships from /auth/me
-      const meResponse = await api.get('/auth/me');
-      const freshMemberships = meResponse.data.memberships || [];
-
-      setAuthState({
-        user: meResponse.data,
-        isAuthenticated: true,
-        isLoading: false,
-        memberships: freshMemberships,
-      });
-
-      return { success: true };
-    } catch (error: any) {
-      console.error('Sign up error:', error);
-
-      return {
-        success: false,
-        error: error.response?.data?.message || 'Failed to create account'
-      };
-    }
-  };
-
-  const sendOtp = async (email: string): Promise<{ success: boolean; error?: string }> => {
-    try {
-      await api.post('/auth/send-otp-signup', { email });
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.response?.data?.message || 'Failed to send OTP' };
-    }
-  };
-
-  const verifyOtp = async (email: string, otp: string): Promise<{ success: boolean; error?: string }> => {
-    try {
-      await api.post('/auth/verify-otp', { email, otp });
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.response?.data?.message || 'Failed to verify OTP' };
-    }
-  };
-
-  const signInWithGoogle = async (credential?: string): Promise<{ success: boolean; error?: string; needsSignup?: boolean; googleData?: { email: string; name: string; credential: string } }> => {
-    if (!credential) {
-      return { success: false, error: 'No Google credential provided' };
-    }
-
-
-    try {
-      const response = await api.post('/auth/google', { credential });
-      const { token } = response.data;
-
-      localStorage.setItem('token', token);
-
-      // Fetch fresh user data with memberships from /auth/me
-      const meResponse = await api.get('/auth/me');
-      const freshMemberships = meResponse.data.memberships || [];
-
-      setAuthState({
-        user: meResponse.data,
-        isAuthenticated: true,
-        isLoading: false,
-        memberships: freshMemberships,
-      });
-
-      return { success: true };
-    } catch (error: any) {
-      console.error('Google Sign In error:', error);
-
-
-      // Check if user needs to sign up
-      if (error.response?.status === 404 && error.response?.data?.code === 'USER_NOT_FOUND') {
-        return {
-          success: false,
-          needsSignup: true,
-          googleData: error.response.data.googleData,
-          error: error.response.data.message
-        };
-      }
-
-      return {
-        success: false,
-        error: error.response?.data?.message || 'Google authentication failed'
-      };
-    }
-  };
-
-  const signUpWithGoogle = async (credential: string, password: string, name?: string): Promise<{ success: boolean; error?: string }> => {
-
-    try {
-      const response = await api.post('/auth/google/signup', { credential, password, name });
-      const { token } = response.data;
-
-      localStorage.setItem('token', token);
-
-      // Fetch fresh user data with memberships from /auth/me
-      const meResponse = await api.get('/auth/me');
-      const freshMemberships = meResponse.data.memberships || [];
-
-      setAuthState({
-        user: meResponse.data,
-        isAuthenticated: true,
-        isLoading: false,
-        memberships: freshMemberships,
-      });
-
-      return { success: true };
-    } catch (error: any) {
-      console.error('Google Sign Up error:', error);
-
-      return {
-        success: false,
-        error: error.response?.data?.message || 'Google signup failed'
-      };
-    }
+    await unregisterPushNotifications();
+    await account.signOut();
+    latestLoad.current++;
+    setAuthState(SIGNED_OUT);
   };
 
   const updateUser = (userData: Partial<User>) => {
-    if (authState.user) {
-      setAuthState(prev => ({
-        ...prev,
-        user: { ...prev.user!, ...userData },
-      }));
-    }
-  };
-
-  const refreshMemberships = async () => {
-    if (authState.user?.email) {
-      const memberships = await getUserMemberships(authState.user.email);
-      setAuthState(prev => ({ ...prev, memberships }));
-    }
+    setAuthState(prev => (prev.user ? { ...prev, user: { ...prev.user, ...userData } } : prev));
   };
 
   const value: AuthContextType = {
     ...authState,
-    login,
-    signUp,
-    signInWithGoogle,
-    signUpWithGoogle,
+    login: account.signInWithPassword,
+    signUp: account.signUp,
+    signInWithGoogle: async (credential) =>
+      credential ? account.signInWithGoogle(credential) : { success: false, error: 'No Google credential provided' },
+    signUpWithGoogle: account.signUpWithGoogle,
     logout,
     updateUser,
-    resetPassword: async (email: string) => {
-      const response = await api.post('/auth/forgot-password', { email });
-      return response.data;
-    },
-    refreshMemberships,
-    sendOtp,
-    verifyOtp,
+    refreshMemberships: loadUser,
+    sendOtp: (email) => account.sendCode(email, true),
+    verifyOtp: account.verifyCode,
   };
 
   return (

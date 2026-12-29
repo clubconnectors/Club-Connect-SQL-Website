@@ -1,7 +1,7 @@
 /**
  * Unified OTP Lock Manager
  * Matches the mobile app's security rules:
- * - 15s resend button cooldown
+ * - 60s resend button cooldown
  * - 5 max resends per flow
  * - 15-minute persistent lockout across browser sessions
  * - 3 max incorrect OTP attempts with remaining-tries warnings
@@ -16,7 +16,7 @@ export interface OtpLockState {
     remainingAttempts: number;
 }
 
-const RESEND_COOLDOWN_SECONDS = 15;
+const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_RESENDS = 5;
 const LOCKOUT_MINUTES = 15;
 const MAX_ATTEMPTS = 3;
@@ -66,7 +66,7 @@ class OtpLockManagerClass {
             }
         }
 
-        // 2. Check resend cooldown (15 seconds)
+        // 2. Check resend cooldown (60 seconds)
         let canResend = !isLocked;
         let resendSecondsLeft = 0;
         const resendExpiryStr = localStorage.getItem(keys.resendExpiry);
@@ -111,7 +111,7 @@ class OtpLockManagerClass {
             localStorage.setItem(keys.lockoutExpiry, lockoutExpiry.toString());
             localStorage.removeItem(keys.resendExpiry);
         } else {
-            // Set 15-second resend cooldown
+            // Set 60-second resend cooldown
             const resendExpiry = now + RESEND_COOLDOWN_SECONDS * 1000;
             localStorage.setItem(keys.resendExpiry, resendExpiry.toString());
         }

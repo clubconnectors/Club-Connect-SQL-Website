@@ -11,42 +11,6 @@ import {
     DBTask,
 } from '../types/auth';
 
-// ==================== ACCOUNT DELETION ====================
-
-export const requestDeleteOtp = async (): Promise<{ success: boolean; message?: string }> => {
-    try {
-        const response = await api.post('/auth/request-delete-otp');
-        return { success: true, message: response.data.message };
-    } catch (error: any) {
-        console.error('Error requesting delete OTP:', error);
-        return { success: false, message: error.response?.data?.message || 'Failed to send OTP' };
-    }
-};
-
-export const deleteAccount = async (otp: string): Promise<{ success: boolean; message?: string }> => {
-    try {
-        const response = await api.delete('/auth/delete-account', { data: { otp } });
-        return { success: true, message: response.data.message };
-    } catch (error: any) {
-        console.error('Error deleting account:', error);
-        return { success: false, message: error.response?.data?.message || 'Failed to delete account' };
-    }
-};
-
-export const changePassword = async (
-    currentPassword: string,
-    newPassword: string,
-    otp: string
-): Promise<{ success: boolean; message?: string }> => {
-    try {
-        const response = await api.post('/auth/change-password', { currentPassword, newPassword, otp });
-        return { success: true, message: response.data.message };
-    } catch (error: any) {
-        console.error('Error changing password:', error);
-        return { success: false, message: error.response?.data?.message || 'Failed to change password' };
-    }
-};
-
 // Helper to map _id and id interchangeably for backward/forward compatibility
 const mapId = (item: any) => {
     if (!item) return null;
@@ -1163,33 +1127,6 @@ export const deleteEventReport = async (postId: string): Promise<{ success: bool
     } catch (error) {
         console.error('Error deleting event report:', error);
         return { success: false };
-    }
-};
-
-// ==================== AUTH — CHANGE PASSWORD VIA OTP ====================
-
-export const requestChangePasswordOtp = async (
-    currentPassword: string
-): Promise<{ success: boolean; message?: string }> => {
-    try {
-        const response = await api.post('/auth/request-change-password-otp', { currentPassword });
-        return { success: true, message: response.data.message };
-    } catch (error: any) {
-        console.error('Error requesting change-password OTP:', error);
-        return { success: false, message: error.response?.data?.message || 'Failed to send OTP' };
-    }
-};
-
-export const verifyResetToken = async (
-    token: string,
-    email: string
-): Promise<{ success: boolean; message?: string }> => {
-    try {
-        await api.post('/auth/verify-reset-token', { token, email });
-        return { success: true };
-    } catch (error: any) {
-        console.error('Error verifying reset token:', error);
-        return { success: false, message: error.response?.data?.message || 'Invalid token' };
     }
 };
 

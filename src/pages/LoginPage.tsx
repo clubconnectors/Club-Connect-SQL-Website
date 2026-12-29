@@ -33,58 +33,10 @@ function LoginPageContent({ onNavigate }: LoginPageProps) {
     }
   }, [isAuthenticated, user, onNavigate]);
 
-  // Lockout state
-  const [lockoutUntil, setLockoutUntil] = useState<number | null>(null);
-
-  // Update lockout state when email changes
-  useEffect(() => {
-    if (!email) {
-      setLockoutUntil(null);
-      return;
-    }
-    const saved = localStorage.getItem(`loginLockout_${email.toLowerCase()}`);
-    if (saved) {
-      const timestamp = parseInt(saved, 10);
-      setLockoutUntil(timestamp > Date.now() ? timestamp : null);
-    } else {
-      setLockoutUntil(null);
-    }
-  }, [email]);
-
-  const [timeLeft, setTimeLeft] = useState<string>('');
-
-  // Timer to update countdown and clear lockout
-  useEffect(() => {
-    if (!lockoutUntil) return;
-
-    const updateTimer = () => {
-      const now = Date.now();
-      const diff = lockoutUntil - now;
-
-      if (diff <= 0) {
-        setLockoutUntil(null);
-        if (email) {
-          localStorage.removeItem(`loginLockout_${email.toLowerCase()}`);
-        }
-        setError('');
-      } else {
-        const minutes = Math.floor(diff / 60000);
-        const seconds = Math.floor((diff % 60000) / 1000);
-        setTimeLeft(`${minutes}:${seconds.toString().padStart(2, '0')}`);
-      }
-    };
-
-    updateTimer(); // Initial call
-    const interval = setInterval(updateTimer, 1000);
-    return () => clearInterval(interval);
-  }, [lockoutUntil, email]);
-
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (lockoutUntil) return; // Prevent submission if locked out
-
     setError('');
 
     if (!email || !password) {
@@ -97,25 +49,7 @@ function LoginPageContent({ onNavigate }: LoginPageProps) {
     setIsSubmitting(false);
 
     if (!result.success) {
-      let msg = result.error || 'Invalid credentials';
-
-      // Handle Lockout
-      if (result.lockoutDuration) {
-        const until = Date.now() + result.lockoutDuration;
-        setLockoutUntil(until);
-        localStorage.setItem(`loginLockout_${email.toLowerCase()}`, until.toString());
-        msg = `Too many attempts for this account. Try again in 15 minutes.`;
-      }
-      // Handle Attempts Remaining
-      else if (result.remainingAttempts !== undefined) {
-        if (result.remainingAttempts === 1) {
-          msg = "Email or Password is incorrect. Next attempt will lock your account.";
-        } else {
-          msg = `Email or Password is incorrect. ${result.remainingAttempts} attempts remaining.`;
-        }
-      }
-
-      setError(msg);
+      setError(result.error || 'Login failed');
     }
   };
 
@@ -123,13 +57,7 @@ function LoginPageContent({ onNavigate }: LoginPageProps) {
     setError('');
     const result = await signInWithGoogle(credentialResponse.credential);
     if (!result.success) {
-      if (result.needsSignup && result.googleData) {
-        // Store Google data for signup and redirect
-        localStorage.setItem('googleSignupData', JSON.stringify(result.googleData));
-        onNavigate('signUp');
-      } else {
-        setError(result.error || 'Google sign-in failed. Please try again.');
-      }
+      setError(result.error || 'Google sign-in failed. Please try again.');
     }
   };
 
@@ -275,19 +203,11 @@ function LoginPageContent({ onNavigate }: LoginPageProps) {
 
                 <button
                   type="submit"
-                  disabled={isSubmitting || !!lockoutUntil}
-                  className={`w-full font-bold py-3.5 px-6 rounded-xl transition-all transform flex items-center justify-center gap-3 shadow-lg shadow-cyan-500/20 ${lockoutUntil
-                    ? 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
-                    : 'bg-blue-700 hover:bg-blue-600 text-white hover:scale-[1.02] active:scale-[0.98]'
-                    }`}
+                  disabled={isSubmitting}
+                  className="w-full font-bold py-3.5 px-6 rounded-xl transition-all transform flex items-center justify-center gap-3 shadow-lg shadow-cyan-500/20 bg-blue-700 hover:bg-blue-600 text-white hover:scale-[1.02] active:scale-[0.98]"
                 >
                   {isSubmitting ? (
                     <div className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  ) : lockoutUntil ? (
-                    <span className="flex items-center gap-2">
-                      <Lock className="w-5 h-5" />
-                      Locked ({timeLeft})
-                    </span>
                   ) : (
                     <>
                       <span>Access Dashboard</span>

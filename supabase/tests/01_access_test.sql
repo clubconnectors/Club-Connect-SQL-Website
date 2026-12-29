@@ -69,6 +69,13 @@ create function test.rsvp(who text, p text) returns bigint language sql security
 $$ select id from public.event_rsvps where email = who || '@walchandsangli.ac.in' and event_id = test.post(p) $$;
 create function test.task() returns bigint language sql security definer as
 $$ select max(id) from public.tasks $$;
+-- Deletes the account with a login proof of the given kind and age.
+create function test.delete_account(method text, seconds integer) returns void language plpgsql as $$
+begin
+    perform set_config('request.jwt.claims', jsonb_build_object('amr', jsonb_build_array(jsonb_build_object(
+        'method', method, 'timestamp', extract(epoch from now())::bigint - seconds)))::text, true);
+    perform public.delete_my_account();
+end $$;
 grant usage on schema test to anon, authenticated;
 grant execute on all functions in schema test to anon, authenticated;
 
@@ -338,6 +345,18 @@ select test.can('student', 'hand over again in the same year', $$select public.h
 select test.is('an existing entry is reused', $$select string_agg(email || ':' || role, ',') from public.club_members where club_id = 1 and is_current$$, 'member@walchandsangli.ac.in:President');
 select test.can('admin', 'demote a president', $$select public.remove_club_member(test.member('member', 1))$$);
 select test.is('a removed president stays as a member', $$select role || '/' || board_type from public.club_members where club_id = 1 and is_current$$, 'Member/member');
+
+-- ------------------------------------------------------------ deleting an account
+select test.sees('member', 'club details in their context', $$select (public.my_context() -> 'memberships' -> 0) ?& array['club_image', 'club_slug', 'joined_at']$$, 'true');
+select test.cannot('visitor', 'delete an account', $$select test.delete_account('otp', 5)$$);
+select test.cannot('manager', 'delete their account without an emailed code', $$select public.delete_my_account()$$);
+select test.cannot('manager', 'delete their account with only a password', $$select test.delete_account('password', 5)$$);
+select test.cannot('manager', 'delete their account with an old code', $$select test.delete_account('otp', 700)$$);
+select test.can('manager', 'delete their account after an emailed code', $$select test.delete_account('otp', 5)$$);
+select test.is('the login and profile are gone', $$select (select count(*) from auth.users where email like 'manager@%') + (select count(*) from public.profiles where email like 'manager@%')$$, '0');
+select test.is('nobody else is deleted', $$select count(*) from public.profiles$$, '12');
+select test.can('secretary', 'delete their account', $$select test.delete_account('otp', 5)$$);
+select test.is('their club entries go too', $$select count(*) from public.club_members where email like 'secretary@%'$$, '0');
 
 -- ------------------------------------------------------------ safety net
 select test.is('every table has row rules switched on', $$select count(*) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity$$, '0');
