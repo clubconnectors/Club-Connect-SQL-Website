@@ -5,6 +5,10 @@ The database that will replace the Express and MySQL server. The website and app
 - `migrations/`: tables, then access rules, then functions. Run in order on an empty Supabase project.
 - `tests/run.sh`: checks what a visitor, student, member, each officer, event manager, teacher and admin can and cannot do. It needs only a local Postgres 15 or newer and creates and removes its own database.
 
+## Deploying
+
+The Supabase project is connected to this repository. Pushing a new file in `migrations/` to `main` applies it there. Never edit a migration that has already been applied; add a new one.
+
 ## Things to know when writing client code
 
 - Visitors cannot read `email` or `user_id` from `club_members`, so list the columns instead of using `select('*')`.
